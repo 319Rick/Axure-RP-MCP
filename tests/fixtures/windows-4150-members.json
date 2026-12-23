@@ -1,0 +1,127 @@
+{
+  "runtime": {
+    "entry": "AxureRP11",
+    "clr": "10.0.10",
+    "appVersion": "11.0.0.4150",
+    "platform": "windows"
+  },
+  "members": {
+    "Axure.McpServer.DocumentToolService": {
+      "type": "Axure.McpServer.DocumentToolService",
+      "ctors": [
+        {
+          "name": "ctor",
+          "params": [
+            "mbkg.Bbk3 client"
+          ]
+        }
+      ],
+      "methods": [
+        {
+          "name": "GetSitemap",
+          "params": [
+            "System.String documentId"
+          ],
+          "returns": "Axure.McpServer.Dto.SitemapDto"
+        },
+        {
+          "name": "GetScreenshot",
+          "params": [
+            "System.String documentId",
+            "System.Guid packageId",
+            "System.Nullable`1[[System.Guid, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]] diagramId",
+            "System.Collections.Generic.IReadOnlyList`1[[System.Guid, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]] widgetIds",
+            "System.Int32 maxDimension"
+          ],
+          "returns": "Axure.McpServer.Dto.ImagePayload"
+        }
+      ]
+    },
+    "mbkg.Bbk3": {
+      "type": "mbkg.Bbk3",
+      "ctors": [],
+      "methods": [
+        {
+          "name": "TImN",
+          "params": [
+            "System.Guid  ",
+            "System.Guid  ",
+            "System.Boolean  "
+          ],
+          "returns": "System.Void"
+        },
+        {
+          "name": "qImj",
+          "params": [],
+          "returns": "RtnB.ztnG"
+        },
+        {
+          "name": "nIXw",
+          "params": [],
+          "returns": "nJhk.XJhE"
+        }
+      ]
+    },
+    "HNR1.LNRH": {
+      "type": "HNR1.LNRH",
+      "ctors": [],
+      "methods": [
+        {
+          "name": "aNEQ",
+          "params": [],
+          "returns": "FbWZ.abWU"
+        },
+        {
+          "name": "LNEY",
+          "params": [],
+          "returns": "qtcD.Otc6"
+        },
+        {
+          "name": "Save",
+          "params": [],
+          "returns": "System.Void"
+        }
+      ]
+    },
+    "etOx.stOK": {
+      "type": "etOx.stOK",
+      "ctors": [
+        {
+          "name": "ctor",
+          "params": [
+            "RtnB.ztnG  ",
+            "FbWZ.abWU  "
+          ]
+        }
+      ],
+      "methods": [
+        {
+          "name": "TtUP",
+          "params": [
+            "Axure.Platform.ObjectPersistanceContext.SubPackageHandling  "
+          ],
+          "returns": "System.Void"
+        },
+        {
+          "name": "dtO7",
+          "params": [],
+          "returns": "System.Void"
+        }
+      ]
+    },
+    "pt2i.gt2C": {
+      "type": "pt2i.gt2C",
+      "ctors": [],
+      "methods": [
+        {
+          "name": "static Save",
+          "params": [
+            "etOx.stOK packageContext",
+            "System.IO.Stream data"
+          ],
+          "returns": "System.Void"
+        }
+      ]
+    }
+  }
+}

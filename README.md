@@ -40,19 +40,19 @@ Windows 当前提供 **46 个 MCP 工具**和 **17 类独立元件创建入口**
 3. 在项目目录启动带桥接的 Axure。替换为本机真实路径：
 
    ```powershell
-   python start_axure.py --exe "C:\Program Files\Axure\Axure RP 11\AxureRP11.exe" --file "C:\Projects\demo.rp" --port 41999
+   python start_axure.py --exe "<AXURE_EXECUTABLE>" --file "<WORKING_COPY.rp>" --port 41999
    ```
 
    使用 Windows 发布包时会选择其中的 `bridge/dist/net10.0/AxureBridge.dll`。使用源码时会选择构建产物。已有桥接时，指定端口和工程必须匹配；不会偷偷替换另一个已打开的工程。
 
-4. 在 MCP 客户端添加 STDIO 服务。例如把本仓库解压到 `C:\Tools\Axure-RP-MCP`：
+4. 在 MCP 客户端添加 STDIO 服务。例如把本仓库解压到 `<PROJECT_DIRECTORY>`：
 
    ```json
    {
      "mcpServers": {
        "axure-rp-mcp": {
-         "command": "C:/Python/python.exe",
-         "args": ["C:/Tools/Axure-RP-MCP/run_mcp.py"],
+         "command": "<PYTHON_EXECUTABLE>",
+         "args": ["<PROJECT_DIRECTORY>/run_mcp.py"],
          "env": {
            "AXURE_AUTO_LAUNCH": "0",
            "AXURE_MCP_PORT": "41999"
@@ -67,7 +67,7 @@ Windows 当前提供 **46 个 MCP 工具**和 **17 类独立元件创建入口**
 5. 先调用 `axure_compatibility` 和 `axure_status`，确认版本、PID、文档路径和 `blocking_dialogs`，再让 AI 编辑。也可执行只读诊断：
 
    ```powershell
-   python tools/doctor.py --port 41999 --file "C:\Projects\demo.rp"
+   python tools/doctor.py --port 41999 --file "<WORKING_COPY.rp>"
    ```
 
 ## 本版重点改进

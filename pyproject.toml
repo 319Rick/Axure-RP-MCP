@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "axure-rp-mcp"
+version = "0.1.0"
+description = "Version-checked local MCP bridge for editable Axure RP 11 documents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/319Rick/Axure-RP-MCP"
+Changelog = "https://github.com/319Rick/Axure-RP-MCP/blob/main/CHANGELOG.md"
+
+[project.scripts]
+axure-rp-mcp = "axure_mcp.server:main"
+
+[tool.setuptools.packages.find]
+include = ["axure_mcp*"]
+
+[tool.setuptools.package-data]
+axure_mcp = ["windows_profiles.json"]

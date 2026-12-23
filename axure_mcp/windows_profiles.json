@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 1,
+  "profiles": [
+    {
+      "id": "windows-11.0.0.4150",
+      "appVersion": "11.0.0.4150",
+      "clrMajor": 10,
+      "symbols": {
+        "service_type": "Axure.McpServer.DocumentToolService",
+        "page_open": "TImN",
+        "active_package": "qImj",
+        "sitemap_model": "nIXw",
+        "document_settings": "aNEQ",
+        "document_store": "LNEY",
+        "context_type": "etOx.stOK",
+        "context_subpackages": "TtUP",
+        "context_prepare": "dtO7",
+        "serializer_type": "pt2i.gt2C",
+        "serialize": "Save",
+        "point_type": "m5wr.f5wV",
+        "connector_segment_type": "Axure.DocumentModel.Objects.ConnectorSegment",
+        "clipboard_helper": "LFyv",
+        "copy_method": "djol",
+        "paste_method": "Paste"
+      },
+      "contracts": [
+        {
+          "type": "Axure.McpServer.DocumentToolService",
+          "kind": "ctors",
+          "name": "ctor",
+          "parameters": [
+            "mbkg.Bbk3"
+          ]
+        },
+        {
+          "type": "Axure.McpServer.DocumentToolService",
+          "kind": "methods",
+          "name": "GetSitemap",
+          "parameters": [
+            "System.String"
+          ],
+          "returns": "Axure.McpServer.Dto.SitemapDto"
+        },
+        {
+          "type": "Axure.McpServer.DocumentToolService",
+          "kind": "methods",
+          "name": "GetScreenshot",
+          "parameters": [
+            "System.String",
+            "System.Guid",
+            "System.Nullable`1[[System.Guid, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]",
+            "System.Collections.Generic.IReadOnlyList`1[[System.Guid, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]",
+            "System.Int32"
+          ],
+          "returns": "Axure.McpServer.Dto.ImagePayload"
+        },
+        {
+          "type": "mbkg.Bbk3",
+          "kind": "methods",
+          "name": "TImN",
+          "parameters": [
+            "System.Guid",
+            "System.Guid",
+            "System.Boolean"
+          ],
+          "returns": "System.Void"
+        },
+        {
+          "type": "mbkg.Bbk3",
+          "kind": "methods",
+          "name": "qImj",
+          "parameters": [],
+          "returns": "RtnB.ztnG"
+        },
+        {
+          "type": "mbkg.Bbk3",
+          "kind": "methods",
+          "name": "nIXw",
+          "parameters": [],
+          "returns": "nJhk.XJhE"
+        },
+        {
+          "type": "HNR1.LNRH",
+          "kind": "methods",
+          "name": "aNEQ",
+          "parameters": [],
+          "returns": "FbWZ.abWU"
+        },
+        {
+          "type": "HNR1.LNRH",
+          "kind": "methods",
+          "name": "LNEY",
+          "parameters": [],
+          "returns": "qtcD.Otc6"
+        },
+        {
+          "type": "HNR1.LNRH",
+          "kind": "methods",
+          "name": "Save",
+          "parameters": [],
+          "returns": "System.Void"
+        },
+        {
+          "type": "etOx.stOK",
+          "kind": "ctors",
+          "name": "ctor",
+          "parameters": [
+            "RtnB.ztnG",
+            "FbWZ.abWU"
+          ]
+        },
+        {
+          "type": "etOx.stOK",
+          "kind": "methods",
+          "name": "TtUP",
+          "parameters": [
+            "Axure.Platform.ObjectPersistanceContext.SubPackageHandling"
+          ],
+          "returns": "System.Void"
+        },
+        {
+          "type": "etOx.stOK",
+          "kind": "methods",
+          "name": "dtO7",
+          "parameters": [],
+          "returns": "System.Void"
+        },
+        {
+          "type": "pt2i.gt2C",
+          "kind": "methods",
+          "name": "static Save",
+          "parameters": [
+            "etOx.stOK",
+            "System.IO.Stream"
+          ],
+          "returns": "System.Void"
+        }
+      ],
+      "testedScope": [
+        "16-page editable visual replica",
+        "text and geometry",
+        "rectangle styling",
+        "save and fresh-process readback"
+      ]
+    }
+  ]
+}
