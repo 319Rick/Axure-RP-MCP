@@ -1,0 +1,103 @@
+# Axure RP MCP
+
+让支持 MCP 的 AI 客户端读取和编辑桌面 Axure RP 工程，使用 Axure 原生元件并保存为可编辑的 `.rp` 文件。
+
+**首版：Axure RP 11_MCP_v0.1** · 程序版本 `0.1.0` · 发布标签 `v0.1.0`
+
+这是基于 [KevinXu07/axure-rp-mcp](https://github.com/KevinXu07/axure-rp-mcp) 的 MIT 许可派生项目。本仓库聚焦 Windows 上的连接稳定性、版本检查、真实工程回归和清晰的迭代记录。上游版权与许可已保留，详见 [NOTICE](NOTICE.md) 和 [LICENSE](LICENSE)。项目与 Axure 官方无隶属关系。
+
+## 可以做什么
+
+- 读取页面树、元件、样式、备注和交互数据。
+- 创建、修改、删除页面和原生元件；调整文字、几何、颜色、字体和圆角。
+- 操作分组、列表、表格、动态面板状态、图片及部分交互。
+- 保存、另存、原生截图渲染，并通过重新加载核对结果。
+- 检查运行版本、必要接口签名、当前文档和阻塞对话框。
+
+Windows 当前提供 **46 个 MCP 工具**和 **17 类独立元件创建入口**。这表示接口数量，不代表所有参数组合均已完成真实回归。具体范围见 [验证说明](docs/VERIFICATION.md)。
+
+## v0.1 已验证环境
+
+| 项目 | 范围 |
+| --- | --- |
+| 桌面平台 | Windows |
+| Axure RP | **11.0.0.4150** |
+| Axure 内置运行时 | .NET / CLR **10.0.10** |
+| Python | 3.10+，标准库运行；本机真实回归使用 3.14 |
+| 桥接 | `net10.0`，构建源码需要 .NET 10 SDK |
+
+未知 Axure 版本会在访问文档模型前被阻断，仍可执行 `axure_compatibility` 诊断。**版本兼容配置不等于未知版本自动可用**。源代码保留上游 Mac 适配器，但本首版不宣称已完成 Mac 的真实回归。
+
+## 快速开始
+
+1. 安装并正常激活 Axure RP，准备一个可写的 `.rp` 工程，先用副本试用。
+2. 从 Releases 下载 Windows 包，或克隆源码后构建桥接：
+
+   ```powershell
+   dotnet build bridge/AxureBridge.csproj -c Release -f net10.0 -p:TargetFrameworks=net10.0
+   ```
+
+3. 在项目目录启动带桥接的 Axure。替换为本机真实路径：
+
+   ```powershell
+   python start_axure.py --exe "C:\Program Files\Axure\Axure RP 11\AxureRP11.exe" --file "C:\Projects\demo.rp" --port 41999
+   ```
+
+   使用 Windows 发布包时会选择其中的 `bridge/dist/net10.0/AxureBridge.dll`。使用源码时会选择构建产物。已有桥接时，指定端口和工程必须匹配；不会偷偷替换另一个已打开的工程。
+
+4. 在 MCP 客户端添加 STDIO 服务。例如把本仓库解压到 `C:\Tools\Axure-RP-MCP`：
+
+   ```json
+   {
+     "mcpServers": {
+       "axure-rp-mcp": {
+         "command": "C:/Python/python.exe",
+         "args": ["C:/Tools/Axure-RP-MCP/run_mcp.py"],
+         "env": {
+           "AXURE_AUTO_LAUNCH": "0",
+           "AXURE_MCP_PORT": "41999"
+         }
+       }
+     }
+   }
+   ```
+
+   需要按实际 Python 安装位置调整 `command`。Codex 使用 TOML 配置时参见 [配置示例](examples/codex-config.toml)。
+
+5. 先调用 `axure_compatibility` 和 `axure_status`，确认版本、PID、文档路径和 `blocking_dialogs`，再让 AI 编辑。也可执行只读诊断：
+
+   ```powershell
+   python tools/doctor.py --port 41999 --file "C:\Projects\demo.rp"
+   ```
+
+## 本版重点改进
+
+| 改进 | 实际行为 |
+| --- | --- |
+| 版本隔离 | 关键符号放入独立配置，访问文档前核对 13 项接口契约 |
+| 正确进程发现 | 跳过 Axure 官方 `mcpserver` 子进程，避免其覆盖编辑器连接记录 |
+| 端口与工程匹配 | 显式端口不跟随其他实例；启动器拒绝复用错误工程 |
+| 连线 | 初始化线段及端点缓存，移动缩放后同步绝对端点 |
+| 富文本 | 使用原生模型 setter，使内容读取和渲染文字一致 |
+| 检查式复制 | 含组页面可复制根层元件；已观察到的部分粘贴失败经核对后收尾，核对失败回滚本次新增副本 |
+| 启动可见性 | 状态工具报告阻塞对话框，MCP 默认不隐式启动历史文件 |
+
+## 当前限制
+
+- **整组复制、组内成员复制尚未支持**，操作前拒绝。含组页面的根层元件复制已真实验证。
+- 对原生粘贴错误的收尾只开放给 button、shape、textbox、textarea。其他复杂元件若未正常完成，会回滚并报错。
+- 经收尾的副本会返回 `native_paste_reconciled: true`；这条路径的原生撤销尚未验证，不宣称支持。
+- 文本内链接需要富文本宿主，不能作为独立元件创建。
+- Windows 图片赋值仍有上游限制：优先对新 ImageBox 首次设置；原位替换不在首版验证范围。
+- 交互数据保存与读回已验证，未在浏览器中逐项执行全部运行时行为。
+- 启动器检测到桥接不等于目标工程已加载；恢复提示等对话框需要先处理，不能仅凭端口在线开始写入。
+
+桥接只监听回环地址。它能操作本机 Axure，不是带账户隔离的远程服务，请保持本地使用。发布包不包含 Axure 软件、厂商 DLL、反编译产物或业务原型。
+
+## 版本与后续迭代
+
+- [CHANGELOG.md](CHANGELOG.md)：每个版本的新增、修复、行为变化、限制和验证结果。
+- [版本适配流程](docs/COMPATIBILITY.md)：先适配、在副本上回归、保存并重新加载，再列为已验证版本。
+- [发布流程](docs/RELEASING.md)：版本号、发布标题、标签和差异说明规范。
+
+后续发布使用递增标签和独立 Release，不覆盖首版资产；升级说明会明确说明相较上一版的新功能、修复与行为差异。
