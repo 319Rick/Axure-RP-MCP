@@ -80,16 +80,41 @@ def _rollback(app, package, before, expected_context):
     _check_context(app, expected_context)
     current = inventory(app, package)
     fresh = set(current) - set(before)
-    # Remove only newly observed roots. Never remove a pre-existing widget.
-    roots = [key for key in fresh if current[key]['parent'] not in fresh]
-    for key in roots:
+    remaining_attempts = 3 * len(fresh) + 8
+    # Windows groups are ranges in the page collection. Removing a layer alone
+    # can leave its children behind, so remove fresh leaves before their parents.
+    while fresh:
+        remaining_attempts -= 1
+        if remaining_attempts < 0:
+            raise AxureError('Copy rollback did not converge; inspect the current page')
+        parents = {current[key]['parent'] for key in fresh}
+        leaves = [key for key in fresh if key not in parents]
+        if not leaves:
+            raise AxureError('Cyclic copied group hierarchy; rollback stopped')
+        key = leaves[0]
         _check_context(app, expected_context)
         current = _detach(app, package, key, current, expected_context)
         _check_context(app, expected_context)
         app.b.invoke_on(app.objects(package), 'Remove', [{'$h': current[key]['handle']}])
         current = inventory(app, package)
+        fresh = set(current) - set(before)
     if set(current) != set(before) or not _originals_unchanged(before, current):
         raise AxureError('Copy rollback could not be verified; inspect the current page before further edits')
+
+
+def _subtree(records, root):
+    children = {}
+    for key, record in records.items():
+        children.setdefault(record['parent'], []).append(key)
+    ordered = []
+    def walk(key):
+        if key in ordered:
+            raise AxureError('Cyclic group hierarchy; copy stopped')
+        ordered.append(key)
+        for child in children.get(key, []):
+            walk(child)
+    walk(root)
+    return ordered
 
 
 def copy_widget(app, package, name='', handle=None, x=None, y=None, new_name=None):
@@ -99,28 +124,35 @@ def copy_widget(app, package, name='', handle=None, x=None, y=None, new_name=Non
     source_id = app.b.identity(source)['id']
     if source_id not in before:
         raise AxureError('Source widget is not in the current page')
-    if before[source_id]['type'] == LAYER:
-        raise AxureError('Whole-group copying is not supported by the checked Windows copy path; no changes made')
-    if before[source_id]['parent'] is not None:
-        raise AxureError('Copying a group member is not yet supported; no changes made')
+    source_tree = _subtree(before, source_id)
+    if before[source_id]['type'] == LAYER or before[source_id]['parent'] is not None:
+        if any(before[key]['type'] not in RECOVERABLE | {LAYER} for key in source_tree):
+            raise AxureError('Grouped copying currently supports layers, buttons, shapes and text fields only; no changes made')
     if handle is None and name:
         matches = [r for r in before.values() if app.b.get_on(r['handle'], 'Name') == name]
         if len(matches) != 1:
             raise AxureError('Ambiguous source name; provide widget_id. No changes made')
-    original = signature(app, package, source)
     source_info = app.widget_info(source)
+    source_signatures = {key: signature(app, package, before[key]['handle']) for key in source_tree}
+    source_infos = {key: app.widget_info(before[key]['handle']) for key in source_tree}
     px = float(source_info['X']) + 24 if x is None else float(x)
     py = float(source_info['Y']) + 24 if y is None else float(y)
     editor = app.b.get_on(app.client, 'Editor')['$h']
     helper = app.b.get_on(editor, app.win_symbols['clipboard_helper'])['$h']
     paste_error = None
     try:
+        _check_context(app, expected_context)
         copied = app.b.invoke_on(helper, app.win_symbols['copy_method'], [
             {'$h': app.client}, {'$h': app.diagram(package)}, {'$arr': [{'$h': source}]}, True, False, False])
         if not copied:
             raise AxureError('Axure refused to copy the requested widget')
+        # Native Paste otherwise uses a selected layer as its destination.
+        selection = app.b.get_on(editor, 'Selection')['$h']
+        _check_context(app, expected_context)
+        app.b.invoke_on(selection, 'Clear')
         point = app.b.ctor(app.win_symbols['point_type'], [px, py])
         try:
+            _check_context(app, expected_context)
             pasted = app.b.invoke_on(helper, app.win_symbols['paste_method'], [{'$h': point['$h']}])
             if not pasted:
                 raise AxureError('Axure refused to paste the requested widget')
@@ -132,9 +164,12 @@ def copy_widget(app, package, name='', handle=None, x=None, y=None, new_name=Non
         _check_context(app, expected_context)
         current = inventory(app, package)
         fresh = set(current) - set(before)
-        if len(fresh) != 1:
-            raise AxureError(f'Expected one copied widget, found {len(fresh)}')
-        key = next(iter(fresh))
+        if len(fresh) != len(source_tree):
+            raise AxureError(f'Expected {len(source_tree)} copied objects, found {len(fresh)}')
+        roots = [key for key in fresh if current[key]['parent'] not in fresh]
+        if len(roots) != 1:
+            raise AxureError('Copied objects do not form one complete subtree')
+        key = roots[0]
         record = current[key]
         if record['type'] != before[source_id]['type']:
             raise AxureError('Copied widget type differs from the requested source')
@@ -144,12 +179,26 @@ def copy_widget(app, package, name='', handle=None, x=None, y=None, new_name=Non
                 raise AxureError('Native Paste did not complete for this complex widget type')
             current = _detach(app, package, key, current, expected_context)
         clone = current[key]['handle']
-        info = app.widget_info(clone)
-        if abs(info['X'] - px) > .55 or abs(info['Y'] - py) > .55:
-            raise AxureError('Copied widget was inserted at an unexpected location')
-        if (signature(app, package, clone) != original or signature(app, package, source) != original
-                or not _same_geometry(source_info, app.widget_info(source))):
-            raise AxureError('Copy content, style or interactions did not match the source')
+        clone_tree = _subtree(current, key)
+        if set(clone_tree) != fresh:
+            raise AxureError('Copied subtree contains missing or pre-existing objects')
+        mapping = dict(zip(source_tree, clone_tree))
+        dx, dy = px - source_info['X'], py - source_info['Y']
+        for source_key, clone_key in mapping.items():
+            source_record, clone_record = before[source_key], current[clone_key]
+            expected_parent = None if source_key == source_id else mapping[source_record['parent']]
+            if clone_record['type'] != source_record['type'] or clone_record['parent'] != expected_parent:
+                raise AxureError('Copied group hierarchy differs from its source')
+            original_info = source_infos[source_key]
+            info = app.widget_info(clone_record['handle'])
+            if abs(info['X'] - original_info['X'] - dx) > .55 or abs(info['Y'] - original_info['Y'] - dy) > .55:
+                raise AxureError('Copied widget was inserted at an unexpected location')
+            if source_key != source_id and info.get('Name') != original_info.get('Name'):
+                raise AxureError('Copied group member names did not match the source')
+            if (signature(app, package, clone_record['handle']) != source_signatures[source_key]
+                    or signature(app, package, source_record['handle']) != source_signatures[source_key]
+                    or not _same_geometry(original_info, app.widget_info(source_record['handle']))):
+                raise AxureError('Copy content, style or interactions did not match the source')
         if not _originals_unchanged(before, current):
             raise AxureError('Copy changed pre-existing group membership')
         _check_context(app, expected_context)
@@ -161,15 +210,17 @@ def copy_widget(app, package, name='', handle=None, x=None, y=None, new_name=Non
         app.b.set_on(clone, 'Name', candidate)
         result = app.widget_info(clone)
         result['native_paste_reconciled'] = reconciled
+        result['copied_objects'] = len(clone_tree)
         if reconciled:
             result['undo_verified'] = False
         return result
     except Exception as exc:
         try:
             _rollback(app, package, before, expected_context)
-            if (signature(app, package, source) != original
-                    or not _same_geometry(source_info, app.widget_info(source))):
-                raise AxureError('Source changed during copy; rollback cannot be fully verified')
+            for key in source_tree:
+                if (signature(app, package, before[key]['handle']) != source_signatures[key]
+                        or not _same_geometry(source_infos[key], app.widget_info(before[key]['handle']))):
+                    raise AxureError('Source changed during copy; rollback cannot be fully verified')
         except Exception as rollback_error:
             raise AxureError(f'{exc}; rollback failed: {rollback_error}') from exc
         raise AxureError(f'{exc}; any newly inserted copy was rolled back') from exc

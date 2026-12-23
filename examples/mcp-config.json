@@ -3,7 +3,11 @@
     "axure-rp-mcp": {
       "command": "<PYTHON_EXECUTABLE>",
       "args": ["<PROJECT_DIRECTORY>/run_mcp.py"],
-      "env": {"AXURE_AUTO_LAUNCH": "0", "AXURE_MCP_PORT": "41999"}
+      "env": {
+        "AXURE_AUTO_LAUNCH": "0",
+        "AXURE_MCP_PORT": "41999",
+        "AXURE_EXPECTED_FILE": "<ABSOLUTE_WORKING_COPY.rp>"
+      }
     }
   }
 }

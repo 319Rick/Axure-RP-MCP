@@ -761,6 +761,9 @@ def _app() -> Axure:
             identity = getattr(app, 'runtime_identity', None)
             if identity is not None and identity != runtime_identity(runtime):
                 raise CompatibilityError('Axure runtime changed; discarding cached model handles.')
+            # A file can change without the Axure process or bridge restarting.
+            # Keep the socket, but never reuse document-bound services across calls.
+            app.invalidate_document_cache()
             return app
         except Exception:  # noqa: BLE001 - stale connection, drop it and reconnect
             try:
@@ -810,6 +813,26 @@ def _reset_connection() -> None:
             app.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def _expected_file() -> str | None:
+    value = os.environ.get('AXURE_EXPECTED_FILE')
+    if value is None:
+        return None
+    if not value.strip() or not os.path.isabs(value):
+        raise AxureError('AXURE_EXPECTED_FILE must be an absolute project path')
+    return os.path.normcase(os.path.realpath(value))
+
+
+def _guard_target(app, name: str, args: dict) -> None:
+    expected = _expected_file()
+    if expected is None:
+        return
+    actual = app.file_name()
+    if not actual or os.path.normcase(os.path.realpath(actual)) != expected:
+        raise AxureError('Target project mismatch; the tool was blocked before its handler ran')
+    if name == 'axure_open_file' and os.path.normcase(os.path.realpath(args['path'])) != expected:
+        raise AxureError('axure_open_file cannot switch away from AXURE_EXPECTED_FILE')
 
 
 _HINTS = (
@@ -985,6 +1008,9 @@ def tool_axure_status(_args: dict) -> dict:
         info = discover() or {}
         doc = app._doc()
         pages = _pages(app)
+        expected = _expected_file()
+        actual = app.file_name()
+        matches = expected is None or (bool(actual) and os.path.normcase(os.path.realpath(actual)) == expected)
         return _json({
             "remembered_file": last_file(),
             "runtime": app.b.ping(),
@@ -992,7 +1018,8 @@ def tool_axure_status(_args: dict) -> dict:
             "blocking_dialogs": app.b.dialogs(),
             "supported_tools": sorted(_supported_tools(app)),
             "bridge": {"port": info.get("port"), "pid": info.get("pid")},
-            "document": {"file": app.file_name(), "name": doc.get("displayName")},
+            "document": {"file": actual, "name": doc.get("displayName")},
+            "target": {"configured": expected is not None, "matches": matches},
             "pages": len(pages),
             "page_names": [p["name"] for p in pages][:20],
         })
@@ -1556,6 +1583,7 @@ def handle_request(request: dict) -> None:
                     app = _app()
                     if name not in _supported_tools(app):
                         raise AxureError(f"{name} is not supported by the Mac adapter; no changes made")
+                    _guard_target(app, name, args)
                 payload = handler(args)
             if "content" not in payload:
                 payload = {"content": [payload]}

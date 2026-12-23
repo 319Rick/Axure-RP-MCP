@@ -1,6 +1,6 @@
 # 版本适配
 
-首版仅将 Windows Axure RP `11.0.0.4150` / CLR `10` 列为已验证配置，真实环境为 CLR `10.0.10`。
+v0.1 与 v0.2 均仅将 Windows Axure RP `11.0.0.4150` / CLR `10` 列为已验证配置，真实环境为 CLR `10.0.10`。
 
 `axure_mcp/windows_profiles.json` 保存版本号、关键符号角色、必要接口签名和验证范围。`compatibility.py` 只读取宿主与元数据；精确版本不存在、CLR 主版本不符或签名变化时，在 MCP 文档访问前拒绝连接，不按“看起来接近”猜测版本。
 

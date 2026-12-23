@@ -1,2 +1,2 @@
-__version__ = '0.1.0'
-RELEASE_NAME = 'Axure RP 11_MCP_v0.1'
+__version__ = '0.2.0'
+RELEASE_NAME = 'Axure RP 11_MCP_v0.2'

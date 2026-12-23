@@ -72,10 +72,19 @@ class Axure:
         return [d for d in (docs or []) if isinstance(d, dict) and "error" not in d]
 
     def _doc(self) -> dict:
-        docs = self.documents()
+        docs = [doc for doc in self.documents() if not doc.get('isClosed')]
         if not docs:
             raise AxureError("Axure is running but no document is open")
+        if len(docs) != 1:
+            raise AxureError('Cannot identify a unique Windows document; no document was selected')
+        if docs[0].get('handle') is None or docs[0].get('docHandle') is None:
+            raise AxureError('The Windows document is not loaded; no model handles are available')
         return docs[0]
+
+    def invalidate_document_cache(self) -> None:
+        """Discard window/service handles before another MCP tool call."""
+        self._client = None
+        self._svc = None
 
     @property
     def client(self) -> int:
@@ -100,7 +109,7 @@ class Axure:
     def open_file(self, path: str) -> str:
         """Load an .rp into the open document (HNR1.LNRH.Load). Returns the new file path."""
         self.b.invoke_on(self.document, "Load", [str(path), None, False, "ReadWrite"])
-        self._svc = None
+        self.invalidate_document_cache()
         return self.file_name()
 
     # ---------- pages ----------
@@ -1297,115 +1306,148 @@ class Axure:
     # ---------- grouping ----------
 
     def group(self, package: int, names: list[str], name: str = "group") -> dict:
-        """Group widgets into a Layer (Axure's group object).
-
-        Layer is just another KJm7 whose own collection (_DiagramObjects) holds the members, so
-        grouping means: create the layer over the members' bounding box, move the members into it,
-        and put the layer on the page in their place.
-        """
-        widgets = [self.resolve_widget(package, n) for n in names]
-        if len(widgets) < 2:
+        """Use native grouping so members remain registered in the page collection."""
+        from .windows_copy import inventory, LAYER
+        if len(names) < 2 or len(set(names)) != len(names):
             raise AxureError("group needs at least two widgets")
+        before = inventory(self, package)
+        widgets = []
+        identities = []
+        for item in names:
+            matches = [(key, record['handle']) for key, record in before.items()
+                       if self.b.get_on(record['handle'], 'Name') == item]
+            if len(matches) != 1:
+                raise AxureError('Group source names must identify unique widgets')
+            key, handle = matches[0]
+            identities.append(key)
+            widgets.append(handle)
+        if len({before[key]['parent'] for key in identities}) != 1:
+            raise AxureError('Group members must share the same parent')
         boxes = [self._box(w) for w in widgets]
         left = min(b["x"] for b in boxes)
         top = min(b["y"] for b in boxes)
         right = max(b["x"] + b["w"] for b in boxes)
         bottom = max(b["y"] + b["h"] for b in boxes)
 
-        # create the layer through the normal insert pipeline, otherwise the page collection
-        # rejects it (Add() on a hand-built Layer throws)
-        layer = self.add_widget(package, "group", name, None, left, top,
-                                right - left, bottom - top)
+        editor = self.b.get_on(self.client, 'Editor')['$h']
+        selection = self.b.get_on(editor, 'Selection')['$h']
+        self.b.invoke_on(selection, 'Clear')
         for widget in widgets:
-            try:
-                self.b.invoke_on(self.objects(package), "Remove", [{"$h": widget}])
-            except Exception:
-                pass
-            try:
-                self.b.invoke_on(layer, "Add", [{"$h": widget}, 0])
-            except Exception:
-                pass
-        self.set_rect(layer, left, top, right - left, bottom - top)
+            self.b.invoke_on(selection, 'Add', [{'$h': widget}])
+        if not self.b.invoke_on(editor, 'Group'):
+            raise AxureError('Axure refused to group the selected widgets')
+        after = inventory(self, package)
+        fresh = set(after) - set(before)
+        if len(fresh) != 1 or after[next(iter(fresh))]['type'] != LAYER:
+            raise AxureError('Native grouping did not produce one layer; inspect the test document')
+        group_id = next(iter(fresh))
+        if any(after[key]['parent'] != group_id for key in identities):
+            raise AxureError('Native group membership did not match the requested widgets')
+        self.b.set_on(after[group_id]['handle'], 'Name', name)
         return {"name": name, "members": names,
                 "bounds": {"x": left, "y": top, "width": right - left, "height": bottom - top}}
 
     def group_add(self, package: int, name: str = "", handle: int | None = None,
                   names: list[str] | None = None) -> dict:
-        """Add widgets to an existing group.
-
-        On Windows a Layer OWNS its members: they are removed from the page's global object
-        collection and live only in the layer's own list (unlike the Mac build, where members
-        stay in the global collection). Skipping the Remove leaves a dangling membership entry
-        that silently disappears on reload.
-        """
+        """Move page-root widgets into a native layer without duplicating collection entries."""
+        from .windows_copy import inventory, LAYER
         layer = self.resolve_widget(package, name, handle)
         layer_name = self.widget_info(layer).get("Name")
-        objects = self.objects(package)
+        before = inventory(self, package)
+        target = self.b.identity(layer)['id']
+        if target not in before or before[target]['type'] != LAYER:
+            raise AxureError('The target must be a group on this page')
+        requested = list(names or [])
+        if len(set(requested)) != len(requested):
+            raise AxureError('Group member names must be unique')
+        widgets = []
+        for item in requested:
+            matches = [(key, record['handle']) for key, record in before.items()
+                       if self.b.get_on(record['handle'], 'Name') == item]
+            if len(matches) != 1:
+                raise AxureError('Group source names must identify unique widgets')
+            key, widget = matches[0]
+            cursor = target
+            while cursor is not None:
+                if cursor == key:
+                    raise AxureError('A group cannot contain itself or an ancestor')
+                cursor = before[cursor]['parent']
+            if before[key]['parent'] is not None:
+                raise AxureError('Move the widget to the page root before adding it to another group')
+            widgets.append((key, widget, item))
         added = []
-        for item in names or []:
-            widget = self.resolve_widget(package, item)
-            try:
-                self.b.invoke_on(objects, "Remove", [{"$h": widget}])
-            except BridgeError:
-                pass
+        for key, widget, item in widgets:
             self.b.invoke_on(layer, "Add", [{"$h": widget}, 0])
-            added.append(self.widget_info(widget).get("Name"))
+            current = inventory(self, package)
+            if set(current) != set(before) or current[key]['parent'] != target:
+                raise AxureError('Group addition could not be verified; inspect the current document')
+            added.append(item)
         return {"group": layer_name, "added": added}
 
     def group_remove(self, package: int, name: str = "", handle: int | None = None,
                      names: list[str] | None = None) -> dict:
         """Remove widgets from a group; they return to the page's global collection in place."""
+        from .windows_copy import inventory, _context, _detach, LAYER
         layer = self.resolve_widget(package, name, handle)
         layer_name = self.widget_info(layer).get("Name")
-        objects = self.objects(package)
+        current = inventory(self, package)
+        group_id = self.b.identity(layer)['id']
+        if group_id not in current or current[group_id]['type'] != LAYER:
+            raise AxureError('The target must be a group on this page')
+        if current[group_id]['parent'] is not None:
+            raise AxureError('Move the containing group to the page root before removing members')
+        requested = list(names or [])
+        if len(set(requested)) != len(requested):
+            raise AxureError('Group member names must be unique')
+        selected = []
+        for item in requested:
+            matches = [(key, record['handle']) for key, record in current.items()
+                       if self.b.get_on(record['handle'], 'Name') == item and record['parent'] == group_id]
+            if len(matches) != 1:
+                raise AxureError('Each removed widget must be a direct member of the selected group')
+            selected.append(matches[0])
+        context = _context(self)
         removed = []
-        for item in names or []:
-            widget = self.resolve_widget(package, item)
+        for key, widget in selected:
             box = self._box(widget)
-            self.b.invoke_on(layer, "Remove", [{"$h": widget}])
-            self.b.invoke_on(objects, "Add", [{"$h": widget}])
+            current = _detach(self, package, key, current, context)
             self.set_rect(widget, box["x"], box["y"], box["w"], box["h"])
             removed.append(self.widget_info(widget).get("Name"))
         return {"group": layer_name, "removed": removed}
 
     def ungroup(self, package: int, name: str = "", handle: int | None = None) -> dict:
-        """Dissolve a group by copying its members back onto the page, then deleting the layer.
-
-        Re-parenting by hand (`layer.Remove(child)` + `pageObjects.Add(child)`) sometimes takes the
-        whole process down, so the members are instead re-inserted through the editor pipeline - the
-        same path that makes a widget appear when it is dropped from the toolbox - and the layer is
-        removed afterwards.
-        """
+        """Dissolve a page-root group while retaining its existing member objects."""
+        from .windows_copy import inventory, _context, _check_context, _detach, LAYER, signature
         layer = self.resolve_widget(package, name, handle)
         layer_name = self.widget_info(layer).get("Name")
-        children = self.b.get_on(layer, "DiagramObjects")
-        members = []
-        for item in self.b.iter(children["$h"], limit=500) or []:
-            child = item.get("$h") if isinstance(item, dict) else None
-            if child:
-                members.append(child)
-
-        restored = []
-        for child in members:
-            info = {}
-            try:
-                info = self.widget_info(child)
-            except BridgeError:
-                pass
-            box = self._box(child)
-            try:
-                clone = self._insert_widget(package, child, 0, 0)
-                self.set_rect(clone, box["x"], box["y"], box["w"], box["h"])
-                if info.get("Name"):
-                    self.b.set_on(clone, "Name", info["Name"])
-                restored.append(info.get("Name"))
-            except Exception:
-                restored.append(None)
-
-        try:
-            self.b.invoke_on(self.objects(package), "Remove", [{"$h": layer}])
-        except Exception:
-            pass
+        before = inventory(self, package)
+        group_id = self.b.identity(layer)['id']
+        if group_id not in before or before[group_id]['type'] != LAYER:
+            raise AxureError('The target must be a group on this page')
+        if before[group_id]['parent'] is not None:
+            raise AxureError('Move the group to the page root before dissolving it')
+        members = [key for key, record in before.items() if record['parent'] == group_id]
+        snapshots = {key: (self._box(before[key]['handle']), signature(self, package, before[key]['handle']))
+                     for key in members}
+        context, current = _context(self), before
+        editor = self.b.get_on(self.client, 'Editor')['$h']
+        selection = self.b.get_on(editor, 'Selection')['$h']
+        self.b.invoke_on(selection, 'Clear')
+        restored = [self.b.get_on(before[key]['handle'], 'Name') for key in members]
+        for key in members:
+            current = _detach(self, package, key, current, context)
+        _check_context(self, context)
+        self.b.invoke_on(self.objects(package), 'Remove', [{'$h': layer}])
+        after = inventory(self, package)
+        if set(after) != set(before) - {group_id}:
+            raise AxureError('Ungroup changed unexpected objects; inspect the document before saving')
+        for key, record in after.items():
+            expected_parent = None if key in members else before[key]['parent']
+            if record['parent'] != expected_parent:
+                raise AxureError('Ungroup changed unexpected membership; inspect the document before saving')
+        for key, (box, content) in snapshots.items():
+            if self._box(after[key]['handle']) != box or signature(self, package, after[key]['handle']) != content:
+                raise AxureError('Ungroup changed member content or geometry; inspect before saving')
         return {"dissolved": layer_name, "members": restored}
 
     # ---------- masters ----------

@@ -2,7 +2,7 @@ import copy
 import unittest
 
 from axure_mcp.client import BridgeError
-from axure_mcp.ops import AxureError, WIDGET_TYPES
+from axure_mcp.ops import Axure, AxureError, WIDGET_TYPES
 from axure_mcp.windows_copy import copy_widget, inventory
 from axure_mcp.windows_profiles import BASELINE
 
@@ -24,6 +24,8 @@ class CopyModel:
         }
         self.mutations = []
         self.points = {}
+        self.clipboard_source = None
+        self.selection_cleared = False
 
     @staticmethod
     def node(name, kind, parent, root):
@@ -47,6 +49,7 @@ class CopyModel:
     def get_on(self, handle, name):
         if name == 'Editor': return {'$h': 201}
         if name == 'LFyv': return {'$h': 202}
+        if name == 'Selection': return {'$h': 203}
         if name == 'DiagramObjects': return {'$h': 1000 + handle}
         if name == 'Name': return self.nodes[handle]['name']
         raise AssertionError((handle, name))
@@ -74,20 +77,38 @@ class CopyModel:
         self.nodes[handle]['name'] = value
 
     def invoke_on(self, handle, method, args=None):
-        if method == 'djol': return True
+        if method == 'djol':
+            self.clipboard_source = args[2]['$arr'][0]['$h']
+            self.selection_cleared = False
+            return True
+        if method == 'Clear':
+            self.selection_cleared = True
+            return None
         if method == 'Paste':
+            assert self.selection_cleared, 'A selected group would capture the new paste'
             self.mutations.append(('paste',))
             if self.mode == 'refused': return False
-            n = copy.deepcopy(self.nodes[1])
-            n.update(name='source', parent=9 if self.mode != 'success' else None,
-                     root=self.mode == 'success', x=self.points[500][0], y=self.points[500][1])
-            self.nodes[30] = n
+            source = self.clipboard_source
+            descendants = [source]
+            for key in descendants:
+                descendants.extend(k for k, node in self.nodes.items() if node['parent'] == key)
+            mapping = {key: 30+i for i, key in enumerate(descendants)}
+            dx = self.points[500][0] - self.nodes[source]['x']
+            dy = self.points[500][1] - self.nodes[source]['y']
+            for key in descendants:
+                node = copy.deepcopy(self.nodes[key])
+                node.update(parent=(None if self.mode == 'success' else 9) if key == source
+                            else mapping[node['parent']], root=key == source and self.mode == 'success',
+                            x=node['x']+dx, y=node['y']+dy)
+                self.nodes[mapping[key]] = node
+            n = self.nodes[30]
             if self.mode == 'bad_content': n['text'] = 'lost text'
+            if self.mode == 'bad_child': self.nodes[mapping[descendants[-1]]]['text'] = 'lost child text'
             if self.mode == 'multiple': self.nodes[31] = copy.deepcopy(n)
             if self.mode == 'wrong_position': n['x'] += 10
             if self.mode == 'restarted': self.runtime['pid'] = 999
             if self.mode == 'switched_file': self.path = 'other.rp'
-            if self.mode not in ('success', 'bad_content', 'multiple', 'wrong_position'):
+            if self.mode not in ('success', 'bad_content', 'bad_child', 'multiple', 'wrong_position'):
                 raise BridgeError('ArgumentOutOfRangeException: index after insertion')
             return True
         if method == 'Remove':
@@ -126,12 +147,13 @@ class WindowsCopyTests(unittest.TestCase):
         self.assertEqual(app.nodes[2]['parent'], 9)
         self.assertEqual(app.nodes[1]['x'], 20)
 
-    def test_group_member_is_rejected_before_clipboard(self):
+    def test_group_member_copy_preserves_its_original_group(self):
         app = CopyModel('partial')
         app.nodes[1].update(parent=9, root=False)
-        with self.assertRaisesRegex(AxureError, 'group member'): self.run_copy(app)
+        result = self.run_copy(app)
         self.assertEqual(app.nodes[1]['parent'], 9)
-        self.assertEqual(app.mutations, [])
+        self.assertEqual(app.nodes[30]['parent'], None)
+        self.assertEqual(result['copied_objects'], 1)
 
     def test_wrong_content_rolls_back_only_new_widget(self):
         app = CopyModel('bad_content')
@@ -180,6 +202,114 @@ class WindowsCopyTests(unittest.TestCase):
         records = inventory(app, 1)
         self.assertEqual(len(records), 3)
         self.assertEqual(records[2]['parent'], 9)
+
+    def test_whole_group_copy_preserves_child_content_and_ownership(self):
+        app = CopyModel()
+        result = copy_widget(app, 1, name='group', x=400, y=50, new_name='copied_group')
+        self.assertEqual(result['copied_objects'], 2)
+        self.assertEqual(app.nodes[31]['parent'], 30)
+        self.assertEqual(app.nodes[2]['parent'], 9)
+        self.assertEqual(app.nodes[31]['text'], app.nodes[2]['text'])
+
+    def test_nested_group_copy_preserves_all_levels(self):
+        app = CopyModel()
+        app.nodes[8] = app.node('inner', WIDGET_TYPES['group'], 9, False)
+        app.nodes[7] = app.node('deep_text', WIDGET_TYPES['textbox'], 8, False)
+        result = copy_widget(app, 1, name='group', x=400, y=50)
+        self.assertEqual(result['copied_objects'], 4)
+        self.assertEqual(app.nodes[33]['parent'], 32)
+        self.assertEqual(app.nodes[32]['parent'], 30)
+
+    def test_bad_child_rolls_back_all_new_descendants(self):
+        app = CopyModel('bad_child')
+        before = copy.deepcopy(app.nodes)
+        with self.assertRaisesRegex(AxureError, 'rolled back'):
+            copy_widget(app, 1, name='group')
+        self.assertEqual(app.nodes, before)
+
+    def test_incomplete_native_group_paste_rolls_back_leaves_before_layer(self):
+        app = CopyModel('partial')
+        before = copy.deepcopy(app.nodes)
+        with self.assertRaisesRegex(AxureError, 'complex widget'):
+            copy_widget(app, 1, name='group')
+        self.assertEqual(app.nodes, before)
+        removed = [entry[2] for entry in app.mutations if entry[0] == 'remove' and entry[1] == 100]
+        self.assertEqual(removed, [31, 30])
+
+    def test_failed_native_remove_cannot_loop_forever_during_rollback(self):
+        class FailedRemove(CopyModel):
+            def invoke_on(self, handle, method, args=None):
+                if handle == 100 and method == 'Remove':
+                    self.mutations.append(('failed_remove', args[0]['$h']))
+                    return False
+                return super().invoke_on(handle, method, args)
+        app = FailedRemove('bad_content')
+        with self.assertRaisesRegex(AxureError, 'rollback did not converge'):
+            self.run_copy(app)
+        self.assertLessEqual(sum(event[0] == 'failed_remove' for event in app.mutations), 12)
+
+
+class GroupEditModel(CopyModel):
+    group_add = Axure.group_add
+    group_remove = Axure.group_remove
+    ungroup = Axure.ungroup
+
+    def __init__(self):
+        super().__init__()
+        self.nodes[2]['root'] = True
+
+    def _box(self, handle):
+        node = self.nodes[handle]
+        return {'x': node['x'], 'y': node['y'], 'w': node['width'], 'h': node['height']}
+
+    def set_rect(self, handle, x, y, width, height):
+        self.nodes[handle].update(x=x, y=y, width=width, height=height)
+
+    def invoke_on(self, handle, method, args=None):
+        if method == 'Remove' and handle != 100:
+            key = args[0]['$h']
+            self.mutations.append(('remove_member', key))
+            self.nodes[key].update(parent=None, root=True)
+            return True
+        if method == 'Add' and handle != 100:
+            key = args[0]['$h']
+            self.mutations.append(('add_member', key))
+            self.nodes[key].update(parent=handle, root=True)
+            return True
+        return super().invoke_on(handle, method, args)
+
+
+class WindowsGroupEditTests(unittest.TestCase):
+    def test_remove_does_not_reinsert_an_already_registered_member(self):
+        app = GroupEditModel()
+        result = app.group_remove(1, name='group', names=['member'])
+        self.assertEqual(result['removed'], ['member'])
+        self.assertEqual(set(app.nodes), {1, 2, 9})
+        self.assertIsNone(app.nodes[2]['parent'])
+        self.assertFalse(any(event[0] == 'add_root' for event in app.mutations))
+
+    def test_add_keeps_the_page_registration_and_changes_membership_once(self):
+        app = GroupEditModel()
+        result = app.group_add(1, name='group', names=['source'])
+        self.assertEqual(result['added'], ['source'])
+        self.assertEqual(app.nodes[1]['parent'], 9)
+        self.assertEqual(app.mutations, [('add_member', 1)])
+
+    def test_add_rejects_a_group_containing_itself_without_mutation(self):
+        app = GroupEditModel()
+        with self.assertRaisesRegex(AxureError, 'itself or an ancestor'):
+            app.group_add(1, name='group', names=['group'])
+        self.assertEqual(app.mutations, [])
+
+    def test_ungroup_preserves_member_identity_without_cloning(self):
+        app = GroupEditModel()
+        original = copy.deepcopy(app.nodes[2])
+        result = app.ungroup(1, name='group')
+        self.assertEqual(result['members'], ['member'])
+        self.assertEqual(set(app.nodes), {1, 2})
+        original['parent'] = None
+        self.assertEqual(app.nodes[2], original)
+        self.assertFalse(any(event[0] in ('paste', 'rename') for event in app.mutations))
 
 
 if __name__ == '__main__': unittest.main()

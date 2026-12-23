@@ -8,6 +8,44 @@ from axure_mcp.ops import AxureError
 
 
 class WindowsWidgetTests(unittest.TestCase):
+    def test_group_uses_native_editor_without_removing_page_members(self):
+        bridge = Mock()
+        app = Axure(bridge=bridge)
+        app._client = 99
+        before = {1: {'handle': 10, 'type': 'button', 'parent': None},
+                  2: {'handle': 20, 'type': 'textbox', 'parent': None}}
+        after = {1: {**before[1], 'parent': 3}, 2: {**before[2], 'parent': 3},
+                 3: {'handle': 30, 'type': 'Axure.DocumentModel.Objects.Layer', 'parent': None}}
+        def get(handle, name):
+            if name == 'Name': return {10: 'first', 20: 'second'}[handle]
+            if name == 'Editor': return {'$h': 100}
+            if name == 'Selection': return {'$h': 101}
+            raise AssertionError((handle, name))
+        bridge.get_on.side_effect = get
+        app._box = Mock(return_value={'x': 10, 'y': 20, 'w': 100, 'h': 40})
+        with patch('axure_mcp.windows_copy.inventory', side_effect=[before, after]):
+            result = app.group(1, ['first', 'second'], 'created')
+        self.assertEqual(result['name'], 'created')
+        bridge.invoke_on.assert_any_call(100, 'Group')
+        self.assertFalse(any(call.args[1] == 'Remove' for call in bridge.invoke_on.call_args_list))
+        bridge.ctor.assert_not_called()
+
+    def test_group_duplicate_inputs_are_rejected_without_bridge_calls(self):
+        bridge = Mock()
+        with self.assertRaises(AxureError):
+            Axure(bridge=bridge).group(1, ['same', 'same'])
+        self.assertEqual(bridge.mock_calls, [])
+
+    def test_group_does_not_combine_a_parent_with_its_child(self):
+        bridge = Mock()
+        bridge.get_on.side_effect = lambda handle, name: {10: 'outer', 20: 'inner'}[handle]
+        app = Axure(bridge=bridge)
+        records = {1: {'handle': 10, 'type': 'layer', 'parent': None},
+                   2: {'handle': 20, 'type': 'button', 'parent': 1}}
+        with patch('axure_mcp.windows_copy.inventory', return_value=records), self.assertRaisesRegex(AxureError, 'same parent'):
+            app.group(1, ['outer', 'inner'])
+        bridge.invoke_on.assert_not_called()
+
     def test_status_reports_startup_dialog_without_dismissing_it(self):
         app = Mock()
         app.compatibility = None
@@ -38,7 +76,7 @@ class WindowsWidgetTests(unittest.TestCase):
         bridge.set_on.assert_called_once_with(10, 'Text', '第一段\n第二段')
         self.assertEqual(result['mode'], 'rich-text')
 
-    def test_whole_group_copy_is_blocked_before_native_paste(self):
+    def test_group_with_unverified_complex_child_is_blocked_before_native_paste(self):
         bridge = Mock()
         bridge.identity.return_value = {'id': 1, 'type': 'Axure.DocumentModel.Objects.Layer'}
         bridge.ping.return_value = {'pid': 123}
@@ -47,8 +85,9 @@ class WindowsWidgetTests(unittest.TestCase):
         app.file_name = Mock(return_value='owned-test.rp')
         app.widgets = Mock(return_value=[{'handle': 20}])
         with patch('axure_mcp.windows_copy.inventory', return_value={1: {
-                'handle': 10, 'type': 'Axure.DocumentModel.Objects.Layer', 'parent': None}}), \
-                self.assertRaisesRegex(AxureError, 'Whole-group'):
+                'handle': 10, 'type': 'Axure.DocumentModel.Objects.Layer', 'parent': None},
+                2: {'handle': 20, 'type': 'Axure.DocumentModel.Objects.Table', 'parent': 1}}), \
+                self.assertRaisesRegex(AxureError, 'Grouped copying'):
             app.copy_widget(1, name='source')
         bridge.invoke_on.assert_not_called()
         bridge.ctor.assert_not_called()
