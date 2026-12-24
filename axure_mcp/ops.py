@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 import os
 import shutil
 import time
@@ -596,13 +597,17 @@ class Axure:
                     dump = self.b.dump(fill["$h"], depth=2, limit=4) or {}
                     colour = dump.get("Color") or {}
                     if isinstance(colour, dict) and "$h" in colour:
-                        r, g, bl = self._rgb(colour["$h"])
+                        r, g, bl, alpha = self._rgba(colour["$h"])
                         summary[prop] = "#{:02X}{:02X}{:02X}".format(r, g, bl)
+                        summary[prop + 'ARGB'] = '#{:02X}{:02X}{:02X}{:02X}'.format(alpha, r, g, bl)
             except BridgeError:
                 pass
         return summary
 
     def _rgb(self, colour_handle: int) -> tuple[int, int, int]:
+        return self._rgba(colour_handle)[:3]
+
+    def _rgba(self, colour_handle: int) -> tuple[int, int, int, int]:
         """m5k3 keeps the channels in four private byte fields; only A/R/B have properties."""
         values = {}
         for name in ("p5ex", "e5ee", "R5eM", "i5eC", "R", "B"):
@@ -614,7 +619,7 @@ class Axure:
         r = values.get("e5ee", values.get("R", 0))
         g = values.get("R5eM", 0)
         bl = values.get("i5eC", values.get("B", 0))
-        return r, g, bl
+        return r, g, bl, a
 
     def widget_style(self, package: int, name: str = "", handle: int | None = None) -> dict:
         widget = self.resolve_widget(package, name, handle)
@@ -628,6 +633,11 @@ class Axure:
 
     def interactions(self, widget: int) -> list[dict]:
         ix = self._ix_map(widget)
+        events = self.b.invoke_on(ix, 'SJuj')
+        event_entries = (self.b.iter(events['$h'], limit=100)
+                         if isinstance(events, dict) and '$h' in events else []) or []
+        if not event_entries:
+            return []
         names = {}
         package = None
         try:
@@ -639,9 +649,8 @@ class Axure:
                     continue
         except BridgeError:
             pass
-        events = self.b.invoke_on(ix, "SJuj")
         out = []
-        for item in (self.b.iter(events["$h"], limit=100) if isinstance(events, dict) else []):
+        for item in event_entries:
             handle = item.get("$h") if isinstance(item, dict) else None
             if not handle:
                 continue
@@ -702,18 +711,45 @@ class Axure:
                     pass
                 try:
                     value = self.b.get_on(kh, "Value")["$h"]
-                    for field in ("FadeActionType", "EnableAction", "StateValueText",
+                    for field in ("FadeActionType", "EnableAction", "SetStateType", "StateValueText",
                                   "BringToFront", "Expand", "OpacityText"):
                         try:
                             entry[field] = self.b.get_on(value, field)
                         except BridgeError:
                             pass
+                    value_type = self.b.identity(value)['type']
+                    if value_type == 'Axure.DocumentModel.Interaction.ApplyStyleInfo':
+                        entry['style'] = self._style_summary(self.b.get_on(value, 'Style')['$h'])
+                    elif value_type == 'Axure.DocumentModel.Interaction.SetImageStatesInfo':
+                        entry['images'] = self._interaction_image_summary(value)
                 except BridgeError:
                     pass
                 if entry:
                     out.append(entry)
         except BridgeError:
             pass
+        if not out:
+            try:
+                frames = self.b.get_on(action, 'FrameToTarget')['$h']
+            except BridgeError:
+                frames = None
+            if frames is not None:
+                for item in self.b.iter(frames, limit=101) or []:
+                    path = self.b.get_on(item['$h'], 'Key')['$h']
+                    try:
+                        marker = self.b.get_on(path, 'xJfE')
+                    except BridgeError:
+                        marker = self.b.identity(path).get('str')
+                    destination = self.b.get_on(item['$h'], 'Value')['$h']
+                    out.append({'widget': names.get(marker) or str(marker), 'link': self._link_summary(destination)})
+        if not out:
+            try:
+                target = self.b.get_on(action, 'Target')
+                if isinstance(target, dict) and '$h' in target:
+                    out.append({'link': self._link_summary(target['$h']),
+                                'link_type': self.b.get_on(action, 'CurrentLinkType')})
+            except BridgeError:
+                pass
         if not out:
             try:
                 path = self.b.get_on(action, "TargetWidgetPath")
@@ -724,18 +760,48 @@ class Axure:
                 pass
         return out or None
 
+    def _link_summary(self, target: int) -> dict:
+        kind = self.b.get_on(target, 'TargetType')
+        out = {'type': kind}
+        if kind == 'Page':
+            out['page_id'] = self.b.get_on(target, 'TargetPagePackageId')
+        elif kind == 'WebUrl':
+            out['url'] = self.b.get_on(target, 'Hyperlink')
+        return out
+
+    def _interaction_image_summary(self, info: int) -> list[dict]:
+        states = self.b.invoke_on(info, self.win_symbols['image_action_states'])['$h']
+        count = int(self.b.get_on(states, 'Count'))
+        if not 0 <= count <= 64:
+            raise AxureError('Interaction image states exceed the checked copy limit')
+        entries = self.b.iter(states, limit=count + 1) or []
+        if len(entries) != count:
+            raise AxureError('Interaction image state readback is incomplete')
+        result = []
+        for entry in entries:
+            state = self.b.get_on(entry['$h'], 'Key')
+            value = self.b.get_on(entry['$h'], 'Value')['$h']
+            if self.b.get_on(value, 'IsStaticImage'):
+                data = self._image_asset_bytes(self.b.get_on(value, 'StaticImage'))
+                result.append({'state': state, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest() if data else None})
+            else:
+                result.append({'state': state, 'expression': self.b.get_on(value, 'ImageLiteralText')})
+        return result
+
     def add_interaction(self, package: int, name: str = "", handle: int | None = None,
                         event: str = "OnClick", action: str = "navigate",
                         target_page_id: str | None = None, link_type: str = "Current",
                         wait_ms: int | None = None, target_widget: str | None = None,
                         fade: str | None = None, value: float | None = None,
-                        mode: str | None = None) -> dict:
+                        mode: str | None = None, image_base64: str | None = None,
+                        filename: str = 'image.png', style: dict | None = None) -> dict:
         """Attach a single action to an event (shorthand for add_actions)."""
         widget = self.resolve_widget(package, name, handle)
         return self.add_actions(package, handle=widget, event=event, actions=[{
             "action": action, "target_page_id": target_page_id, "link_type": link_type,
             "wait_ms": wait_ms, "target_widget": target_widget, "fade": fade,
-            "value": value, "mode": mode}])
+            "value": value, "mode": mode, 'image_base64': image_base64,
+            'filename': filename, 'style': style}])
 
     def add_actions(self, package: int, name: str = "", handle: int | None = None,
                     event: str = "OnClick", actions: list[dict] | None = None) -> dict:
@@ -750,6 +816,11 @@ class Axure:
         if not actions:
             raise AxureError("add_actions needs at least one action")
         widget = self.resolve_widget(package, name, handle)
+        built = [self._build_action(package, spec.get('action', 'navigate'), spec.get('target_page_id'),
+                 spec.get('link_type', 'Current'), spec.get('wait_ms'), spec.get('target_widget'),
+                 spec.get('fade'), spec.get('value'), spec.get('mode'),
+                 image_base64=spec.get('image_base64'), filename=spec.get('filename', 'image.png'),
+                 style=spec.get('style')) for spec in actions]
         ix = self._ix_map(widget)
         root = self.b.get_on(ix, "Tree")["$h"]
 
@@ -765,13 +836,8 @@ class Axure:
                                      [None, {"$h": event_node["$h"]}, 0, {"$h": case["$h"]}])
 
         inserted = 0
-        for spec in actions:
-            handle_action, deferred = self._build_action(
-                package, spec.get("action", "navigate"), spec.get("target_page_id"),
-                spec.get("link_type", "Current"), spec.get("wait_ms"),
-                spec.get("target_widget"), spec.get("fade"), spec.get("value"),
-                spec.get("mode"))
-            self.b.invoke_on(ix, "TNFt", [None, {"$h": case_node["$h"]}, 0,
+        for handle_action, deferred in built:
+            self.b.invoke_on(ix, "TNFt", [None, {"$h": case_node["$h"]}, inserted,
                                            {"$h": handle_action}])
             if deferred:
                 # value setters need the case context, so they run after the insertion
@@ -780,7 +846,7 @@ class Axure:
         return {"widget": self.widget_info(widget).get("Name"), "event": event,
                 "actions": inserted, "interactions": self.interactions(widget)}
 
-    # All 17 action kinds are supported. The previously "dropped" ten were lost to one root cause:
+    # Target path identities must remain separate from their referenced widget identities.
     # their target paths (sJ8l.dJ8s) were built with the (package, guid) ctor, which makes the
     # WIDGET's Guid the path object's own identity - on reload the stored reference resolves to
     # the widget itself, the interaction map gains a widget payload, and Axure either drops the
@@ -811,6 +877,9 @@ class Axure:
             scope = self._empty_scope()
             self.b.invoke_on(action, "TNzl", [{"$h": path}, deferred.get("state_text"),
                                               {"$h": scope}])
+            mapping = self.b.get_on(action, 'bNAk')['$h']
+            info = self.b.invoke_on(mapping, 'get_Item', [{'$h': path}])['$h']
+            self.b.set_on(info, 'SetStateType', 'Value')
             return
         setter = {
             "set_opacity": "zNzj", "move": "TNQY", "rotate": "qNAz", "resize": "xSBg",
@@ -819,24 +888,30 @@ class Axure:
         self.b.invoke_on(action, setter, [{"$h": path}, str(value), {"$h": scope}])
 
     def _build_action(self, package: int, action: str, target_page_id=None, link_type="Current",
-                      wait_ms=None, target_widget=None, fade=None, value=None, mode=None):
+                      wait_ms=None, target_widget=None, fade=None, value=None, mode=None,
+                      *, image_base64=None, filename='image.png', style=None):
         """Create one IxAction object. Returns (handle, deferred) - deferred value setters must
         run after the action has been inserted into its case (None when there is nothing to set)."""
         action_lower = action.lower()
         if action_lower in ("navigate", "openlink", "link"):
             if not target_page_id:
                 raise AxureError("navigate action needs target_page_id")
+            target = self._page_link_target(package, target_page_id)
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxLinkWindowAction",
-                                    [{"$h": package}, {"$guid": target_page_id}, link_type])
+                                    [{"$h": package}, link_type])
+            self.b.set_on(ix_action['$h'], 'Target', {'$h': target})
             return ix_action["$h"], None
         if action_lower in ("close", "closecurrent"):
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxCloseCurrentAction",
                                     [{"$h": package}])
             return ix_action["$h"], None
         if action_lower == "wait":
+            duration = 500 if wait_ms is None else wait_ms
+            if type(duration) is not int or duration < 0:
+                raise AxureError('wait_ms must be a nonnegative integer')
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxWaitAction",
                                     [{"$h": package}])
-            self.b.set_on(ix_action["$h"], "WaitTime", int(wait_ms or 500))
+            self.b.set_on(ix_action["$h"], "WaitTime", duration)
             return ix_action["$h"], None
 
         need_target = action_lower != "close"
@@ -848,6 +923,11 @@ class Axure:
             target = self.resolve_widget(package, target_widget)
             target_guid = self.b.invoke_on(target, "Mtn3")
 
+        if action_lower in ('set_opacity', 'move', 'rotate', 'resize'):
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise AxureError(f'action {action_lower} needs a finite numeric value')
+            if (action_lower == 'set_opacity' and not 0 <= value <= 1) or (action_lower == 'resize' and value < 0):
+                raise AxureError(f'Value is outside the supported range for {action_lower}')
         durations = None
         if action_lower in ("set_panel_state", "show_hide", "set_opacity", "move", "rotate",
                             "resize"):
@@ -855,6 +935,8 @@ class Axure:
 
         deferred = None
         if action_lower in ("set_panel_state", "set_state"):
+            if self.b.identity(target)['type'] != WIDGET_TYPES['dynamicpanel']:
+                raise AxureError('set_panel_state requires a dynamicpanel target')
             if not value:
                 raise AxureError("set_panel_state needs value (the state name or 1-based index)")
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxSetPanelStateAction",
@@ -879,13 +961,40 @@ class Axure:
                                     [{"$h": package}])
             self._action_target(package, ix_action["$h"], target_guid)
         elif action_lower == "set_image":
+            try:
+                image_data = base64.b64decode(image_base64, validate=True) if isinstance(image_base64, str) else b''
+            except (ValueError, TypeError) as exc:
+                raise AxureError('set_image interaction needs valid image_base64') from exc
+            if not image_data:
+                raise AxureError('set_image interaction needs nonempty image_base64')
+            if self.b.identity(target)['type'] != WIDGET_TYPES['image']:
+                raise AxureError('set_image interaction requires an image target')
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxSetImageAction",
                                     [{"$h": package}])
-            self._action_target(package, ix_action["$h"], target_guid)
+            path = self._action_target(package, ix_action['$h'], target_guid)
+            self._interaction_image(package, ix_action['$h'], path, image_data, filename)
         elif action_lower == "apply_style":
+            supported = {'fill', 'text_color', 'border_color', 'border_width', 'corner_radius', 'font_size', 'opacity'}
+            if not isinstance(style, dict) or not style or set(style) - supported:
+                raise AxureError('apply_style requires a nonempty style containing supported color or numeric properties')
+            for key, item in style.items():
+                if key in {'fill', 'text_color', 'border_color'}:
+                    if not isinstance(item, str) or len(item.lstrip('#')) not in (3, 6, 8):
+                        raise AxureError(f'Invalid interaction style color: {key}')
+                    try: int(item.lstrip('#'), 16)
+                    except ValueError as exc: raise AxureError(f'Invalid interaction style color: {key}') from exc
+                elif type(item) not in (int, float) or not math.isfinite(item) or item < 0 or (key == 'opacity' and item > 1):
+                    raise AxureError(f'Invalid interaction style value: {key}')
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxApplyStyleAction",
                                     [{"$h": package}])
-            self._action_target(package, ix_action["$h"], target_guid)
+            path = self._action_target(package, ix_action['$h'], target_guid)
+            info = self._interaction_info(ix_action['$h'], path)
+            style_handle = self.b.get_on(info, 'Style')['$h']
+            for key, item in style.items():
+                prop = {'fill':'Fill', 'text_color':'ForeGroundFill', 'border_color':'BorderFill',
+                        'border_width':'BorderWidth', 'corner_radius':'CornerRadius',
+                        'font_size':'FontSize', 'opacity':'Opacity'}[key]
+                self.b.set_on(style_handle, prop, {'$h':self._fill(item)} if key in {'fill','text_color','border_color'} else float(item))
         elif action_lower == "enable_disable":
             enable_mode = str(mode or "Enable").title()
             if enable_mode not in ("Enable", "Disable", "Toggle"):
@@ -894,22 +1003,33 @@ class Axure:
                                     [{"$h": package}, enable_mode])
             self._action_target(package, ix_action["$h"], target_guid)
         elif action_lower == "link_frame":
+            if self.b.identity(target)['type'] != WIDGET_TYPES['inlineframe']:
+                raise AxureError('link_frame requires an inlineframe target')
+            if not target_page_id:
+                raise AxureError('link_frame needs target_page_id')
+            destination = self._page_link_target(package, target_page_id)
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxLinkFrameAction",
                                     [{"$h": package}, "Frame"])
-            self._action_target(package, ix_action["$h"], target_guid)
+            path = self._action_target(package, ix_action['$h'], target_guid)
+            self.b.invoke_on(ix_action['$h'], self.win_symbols['frame_link_target'],
+                             [{'$h': path}, {'$h': destination}])
         elif action_lower == "panel_order":
+            if value is not None and (type(value) not in (bool, int) or value not in (0, 1)):
+                raise AxureError('panel_order value must be 1 or 0')
             flag = bool(value) if value is not None else True
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxSetPanelOrderAction",
                                     [{"$h": package}, flag])
             self._action_target(package, ix_action["$h"], target_guid)
         elif action_lower == "expand_collapse":
+            if self.b.identity(target)['type'] != 'Axure.DocumentModel.Objects.TreeNodeObject':
+                raise AxureError('expand_collapse requires an existing native tree node')
+            if value is not None and (type(value) not in (bool, int) or value not in (0, 1)):
+                raise AxureError('expand_collapse value must be 1 or 0')
             flag = bool(value) if value is not None else True
             ix_action = self.b.ctor("Axure.DocumentModel.Interaction.IxExpandCollapseTreeAction",
                                     [{"$h": package}, flag])
             self._action_target(package, ix_action["$h"], target_guid)
         elif action_lower in ("set_opacity", "move", "rotate", "resize"):
-            if value is None:
-                raise AxureError(f"action {action_lower} needs value")
             cls = {
                 "set_opacity": "Axure.DocumentModel.Interaction.IxSetOpacityAction",
                 "move": "Axure.DocumentModel.Interaction.IxMoveWidgetAction",
@@ -928,6 +1048,34 @@ class Axure:
                 "apply_style, enable_disable, link_frame, panel_order, expand_collapse")
 
         return ix_action["$h"], deferred
+
+    def _interaction_info(self, action: int, path: int) -> int:
+        mapping = self.b.get_on(action, 'bNAk')['$h']
+        return self.b.invoke_on(mapping, 'get_Item', [{'$h': path}])['$h']
+
+    def _interaction_image(self, package: int, action: int, path: int, data: bytes, filename: str) -> None:
+        states = self._interaction_info(action, path)
+        state = self.b.invoke_on(states, self.win_symbols['image_action_state'], ['Normal'])
+        if not isinstance(state, dict) or '$h' not in state:
+            state = self.b.ctor('Axure.DocumentModel.Interaction.SetImageStateInfo', [{'$h': package}, 'Normal'])
+            mapping = self.b.invoke_on(states, self.win_symbols['image_action_states'])['$h']
+            self.b.invoke_on(mapping, 'set_Item', ['Normal', state])
+        stream = self.b.ctor('System.IO.MemoryStream', [base64.b64encode(data).decode('ascii')])
+        image = self.b.ctor(self.win_symbols['image_type'], [stream, filename, None, False])
+        self.b.set_on(state['$h'], 'StaticImage', image)
+        self.b.set_on(state['$h'], 'IsStaticImage', True)
+
+    def _page_link_target(self, package: int, page_id: str) -> int:
+        try:
+            normalized = str(uuid.UUID(str(page_id)))
+        except (ValueError, AttributeError) as exc:
+            raise AxureError('target_page_id must be a page UUID') from exc
+        if not any(str(page['id']).lower() == normalized for page in self.pages()):
+            raise AxureError('The navigation target is not a page in the current document')
+        target = self.b.ctor('Axure.DocumentModel.Interaction.IxTarget', [{'$h': package}])['$h']
+        self.b.set_on(target, 'TargetType', 'Page')
+        self.b.set_on(target, 'TargetPagePackageId', {'$guid': normalized})
+        return target
 
     def _resolve_panel_state(self, panel: int, value) -> str:
         """Resolve a state name or 1-based index to the literal Axure stores (1-based index)."""
@@ -949,10 +1097,13 @@ class Axure:
 
     def clear_interactions(self, widget: int) -> None:
         ix = self._ix_map(widget)
-        for item in self.b.iter((self.b.invoke_on(ix, "SJuj") or {}).get("$h", 0), limit=100) or []:
-            node = item.get("$h") if isinstance(item, dict) else None
-            if node:
-                self.b.invoke_on(node, "qJlx")
+        events = self.b.invoke_on(ix, 'SJuj')
+        for item in self.b.iter(events['$h'], limit=100) or []:
+            event_type = self.b.get_on(item['$h'], 'EventType')
+            node = self.b.invoke_on(ix, 'fJuI', [event_type])
+            if not isinstance(node, dict) or '$h' not in node:
+                raise AxureError('Cannot locate the interaction event node for removal')
+            self.b.invoke_on(node['$h'], 'qJlx')
 
     # ---------- notes / annotations ----------
 
@@ -1207,29 +1358,50 @@ class Axure:
         Table is a DiagramObjectContainer: setting Rows/Columns rebuilds the TableCell children, and
         AllTableCells returns them in row-major order, which is what makes cell text cheap to write.
         """
+        if data is not None and (not isinstance(data, list) or any(not isinstance(row, list)
+                or any(not isinstance(value, str) for value in row) for row in data)):
+            raise AxureError('table data must be a two-dimensional array of strings')
+        if data:
+            rows = len(data) if rows is None else rows
+            columns = max(map(len, data)) if columns is None else columns
+        for label, value in [('rows', rows), ('columns', columns)]:
+            if value is not None and (type(value) is not int or value < 1):
+                raise AxureError(f'{label} must be a positive integer')
         widget = self.resolve_widget(package, name, handle)
-        if rows:
-            self.b.set_on(widget, "Rows", int(rows))
-        if columns:
-            self.b.set_on(widget, "Columns", int(columns))
-        if row_heights:
-            heights = self.b.call("makedict", key="System.String", value="System.Double")
+        if self.b.identity(widget)['type'] != WIDGET_TYPES['table']:
+            raise AxureError('set_table requires a table widget')
+        original_rows, original_columns = (int(self.b.get_on(widget, prop)) for prop in ('Rows', 'Columns'))
+        rows = original_rows if rows is None else rows
+        columns = original_columns if columns is None else columns
+        if rows * columns > 10000:
+            raise AxureError('table dimensions exceed the 10000-cell limit')
+        if data and (len(data) > rows or any(len(row) > columns for row in data)):
+            raise AxureError('table data exceeds the requested dimensions')
+        for label, values, count in [('row_heights', row_heights, rows), ('column_widths', column_widths, columns)]:
+            if values is not None and (len(values) != count or any(type(value) not in (int, float)
+                    or not math.isfinite(value) or value <= 0 for value in values)):
+                raise AxureError(f'{label} must contain {count} positive dimensions')
+        if rows != original_rows:
+            self.b.set_on(widget, 'Rows', rows)
+        if columns != original_columns:
+            self.b.set_on(widget, 'Columns', columns)
+        cells = self.b.get_on(widget, 'AllTableCells')
+        items = self.b.iter(cells['$h'], limit=rows * columns + 1) or []
+        if len(items) != rows * columns:
+            raise AxureError('table cell collection does not match the requested dimensions')
+        if row_heights is not None:
             self.b.invoke_on(widget, "set_RowHeights",
                              [{"$arr": [float(h) for h in row_heights]}])
-        if column_widths:
-            self.b.invoke_on(widget, "set_ColumnWidths",
-                             [{"$arr": [float(w) for w in column_widths]}])
+        if column_widths is not None:
+            for index, width in enumerate(column_widths):
+                # True resizes the table; False compensates by changing the next column.
+                self.b.invoke_on(widget, self.win_symbols['table_column_width'], [index, float(width), True])
 
         written = 0
         if data:
-            cells = self.b.get_on(widget, "AllTableCells")
-            items = self.b.iter(cells["$h"], limit=2000) or []
-            total_columns = int(self.b.get_on(widget, "Columns"))
             for r, row in enumerate(data):
                 for c, value in enumerate(row):
-                    index = r * total_columns + c
-                    if index >= len(items):
-                        continue
+                    index = r * columns + c
                     self.b.set_on(items[index]["$h"], "Text", str(value))
                     written += 1
         return {"widget": self.widget_info(widget).get("Name"),
@@ -1525,14 +1697,22 @@ class Axure:
     # ---------- page style ----------
 
     def page_style(self, package: int) -> dict:
-        """Read the page's background fill.
-
-        The canvas colour lives on the page style bag (package.MyStyle) and surfaces through
-        diagram.Fill. NOTE: the in-session read lags behind a write (the diagram caches the
-        derived fill); the persisted value is authoritative and correct after save/reload.
-        """
-        diagram = self.diagram(package)
-        fill = self.b.get_on(diagram, "Fill")
+        """Read the explicit page fill before consulting the derived canvas cache."""
+        style = self.b.get_on(package, 'MyStyle')['$h']
+        props = self.b.get_on(style, 'Props')['$h']
+        count = int(self.b.get_on(props, 'Count'))
+        if not 0 <= count <= 512:
+            raise AxureError('Page style property count exceeds the readback limit')
+        entries = self.b.iter(props, limit=count + 1) or []
+        if len(entries) != count:
+            raise AxureError('Page style property readback is incomplete')
+        fill = None
+        for entry in entries:
+            if self.b.get_on(entry['$h'], 'Name') == 'FILL' and self.b.get_on(entry['$h'], 'Overridden'):
+                fill = self.b.get_on(entry['$h'], 'Value')
+                break
+        if fill is None:
+            fill = self.b.get_on(self.diagram(package), 'Fill')
         out: dict = {}
         if isinstance(fill, dict) and "$h" in fill:
             text = self.b.identity(fill["$h"]).get("str") or ""
@@ -1605,26 +1785,60 @@ class Axure:
 
     def set_image(self, package: int, name: str = "", handle: int | None = None,
                   image_bytes: bytes | None = None, filename: str = "image.png") -> dict:
-        """Put an image into an ImageBox. dta1.QtaH is built from a stream + name + format.
-
-        An ImageBox that already carries an image silently keeps the old one when Image is
-        reassigned, so the result is verified by comparing the stored byte length.
-        """
-        widget = self.resolve_widget(package, name, handle)
+        """Replace an image in place, with exact readback and restoration on mismatch."""
         if not image_bytes:
             raise AxureError("set_image needs image bytes")
+        widget = self.resolve_widget(package, name, handle)
+        if self.b.identity(widget)['type'] != WIDGET_TYPES['image']:
+            raise AxureError('set_image requires an image widget')
+        from .windows_copy import _context, _check_context
+        context = _context(self)
+        previous = self.b.get_on(widget, 'Image')
+        previous_bytes = self.image_bytes(widget)
         encoded = base64.b64encode(image_bytes).decode("ascii")
         stream = self.b.ctor("System.IO.MemoryStream", [encoded])
-        image = self.b.ctor("dta1.QtaH", [{"$h": stream["$h"]}, filename, "png", False])
-        self.b.set_on(widget, "Image", {"$h": image["$h"]})
+        # The third argument is a shared cache key, not an image-format string.
+        image = self.b.ctor(self.win_symbols['image_type'], [stream, filename, None, False])
+        try:
+            _check_context(self, context)
+            self.b.set_on(widget, 'Image', image)
+            _check_context(self, context)
+            if self.image_bytes(widget) != image_bytes:
+                raise AxureError('Axure did not retain the supplied image bytes')
+        except Exception as exc:
+            try:
+                _check_context(self, context)
+                self.b.set_on(widget, 'Image', previous)
+                if self.image_bytes(widget) != previous_bytes:
+                    raise AxureError('Previous image content did not match after restoration')
+            except Exception as rollback_error:
+                raise AxureError(f'{exc}; image rollback could not be verified: {rollback_error}') from exc
+            raise AxureError(f'{exc}; previous image restored') from exc
+        return {"widget": self.widget_info(widget).get("Name"), "bytes": len(image_bytes),
+                "sha256": hashlib.sha256(image_bytes).hexdigest()}
 
-        stored = self.b.get_on(widget, "Image")
-        length = (self.b.dump(stored["$h"], depth=1, limit=6) or {}).get("Length")
-        if length != len(image_bytes):
-            raise AxureError(
-                f"the ImageBox kept its previous image ({length} bytes); Axure only accepts the first "
-                "Image assignment - delete and re-create the widget, or use a fresh ImageBox")
-        return {"widget": self.widget_info(widget).get("Name"), "bytes": len(image_bytes)}
+    def image_bytes(self, widget: int) -> bytes:
+        image = self.b.get_on(widget, 'Image')
+        return self._image_asset_bytes(image)
+
+    def _image_asset_bytes(self, image) -> bytes:
+        if not isinstance(image, dict) or '$h' not in image:
+            return b''
+        try:
+            length = self.b.get_on(image['$h'], 'Length')
+        except BridgeError as exc:
+            if 'NullReferenceException' in str(exc):
+                return b''
+            raise
+        if not length:
+            return b''
+        stream = self.b.invoke_on(image['$h'], self.win_symbols['image_stream'])
+        if not isinstance(stream, dict) or '$h' not in stream:
+            raise AxureError('The image reports content but has no readable stream')
+        data = base64.b64decode(self.b.invoke_on(stream['$h'], 'ToArray'), validate=True)
+        if len(data) != length:
+            raise AxureError('The image stream length differs from its metadata')
+        return data
 
     def widget_image(self, package: int, name: str = "", handle: int | None = None,
                      include_data: bool = False) -> dict:
@@ -1639,16 +1853,7 @@ class Axure:
         if not isinstance(image, dict) or "$h" not in image:
             raise AxureError(f"{self.widget_info(widget).get('Name') or 'widget'} carries no "
                              "embedded image; it is not an image widget")
-        stored = image["$h"]
-        length = (self.b.dump(stored, depth=1, limit=6) or {}).get("Length")
-        data = b""
-        try:
-            stream = self.b.invoke_on(stored, "dtap")["$h"]
-            data = base64.b64decode(self.b.invoke_on(stream, "ToArray"))
-        except BridgeError as exc:
-            if length:
-                raise AxureError(f"cannot read the embedded image stream: {exc}") from exc
-            # an ImageBox created without an asset has no backing stream; report it as empty
+        data = self.image_bytes(widget)
         out = {"widget": self.widget_info(widget).get("Name"), "bytes": len(data),
                "sha256": hashlib.sha256(data).hexdigest() if data else None}
         if include_data:
@@ -1656,6 +1861,46 @@ class Axure:
         return out
 
     # ---------- copy ----------
+
+    def widget_content(self, widget: int) -> dict | None:
+        """Read bounded, complete content for complex Windows copy verification."""
+        kind = self.b.identity(widget)['type']
+        if kind == WIDGET_TYPES['dynamicpanel']:
+            from .windows_content import panel_content
+            return panel_content(self, widget)
+        if kind == WIDGET_TYPES['image']:
+            data = self.image_bytes(widget)
+            return {'kind': 'image', 'bytes': len(data),
+                    'sha256': hashlib.sha256(data).hexdigest() if data else None}
+        if kind in {WIDGET_TYPES['droplist'], WIDGET_TYPES['listbox']}:
+            options = self.b.get_on(widget, 'Options')['$h']
+            count = int(self.b.get_on(options, 'Count'))
+            if not 0 <= count <= 2000:
+                raise AxureError('List content exceeds the checked copy limit')
+            entries = self.b.iter(options, limit=count + 1) or []
+            if len(entries) != count:
+                raise AxureError('List content readback is incomplete')
+            return {'kind': 'list',
+                    'items': [self.b.invoke_on(e['$h'], self.win_symbols['list_label']) for e in entries],
+                    'selected': [i for i, e in enumerate(entries) if self.b.get_on(e['$h'], 'Selected')]}
+        if kind == WIDGET_TYPES['table']:
+            rows, columns = (int(self.b.get_on(widget, prop)) for prop in ('Rows', 'Columns'))
+            if rows < 1 or columns < 1 or rows * columns > 10000:
+                raise AxureError('Table content exceeds the checked copy limit')
+            cells = self.b.iter(self.b.get_on(widget, 'AllTableCells')['$h'], limit=rows * columns + 1) or []
+            if len(cells) != rows * columns:
+                raise AxureError('Table content readback is incomplete')
+            values = [{'text': self.b.get_on(cell['$h'], 'Text'),
+                       'width': self.b.get_on(cell['$h'], 'Width'),
+                       'height': self.b.get_on(cell['$h'], 'Height'),
+                       'style': self._style_summary(self._style_handle(cell['$h']))} for cell in cells]
+            heights = self.b.iter(self.b.get_on(widget, 'RowHeights')['$h'], limit=rows + 1) or []
+            widths = self.b.iter(self.b.get_on(widget, 'ColumnWidths')['$h'], limit=columns + 1) or []
+            if len(heights) != rows or len(widths) != columns:
+                raise AxureError('Table dimensions readback is incomplete')
+            return {'kind': 'table', 'rows': rows, 'columns': columns,
+                    'cells': values, 'row_heights': heights, 'column_widths': widths}
+        return None
 
     def copy_widget(self, package: int, name: str = "", handle: int | None = None,
                     x: float | None = None, y: float | None = None,
@@ -1772,31 +2017,43 @@ class Axure:
     # ---------- z-order ----------
 
     def z_order(self, package: int, names: list[str], action: str = "front") -> list[str]:
-        """Reorder widgets. action: front | back.
+        """Use native layer commands without removing or reinserting widget contents."""
+        from .windows_copy import inventory, _context, _check_context, _originals_unchanged
+        commands = {'front':'BringToFront', 'back':'SendToBack', 'forward':'BringForward', 'backward':'SendBackward'}
+        if action.lower() not in commands or not names or len(set(names)) != len(names):
+            raise AxureError('z_order needs unique widget names and a valid layer action')
+        expected = _context(self)
+        before = inventory(self, package)
+        chosen = []
+        for name in names:
+            matches = [key for key, record in before.items() if self.b.get_on(record['handle'], 'Name') == name]
+            if len(matches) != 1:
+                raise AxureError('Layer source names must identify unique widgets')
+            chosen.append(matches[0])
+        if len({before[key]['parent'] for key in chosen}) != 1:
+            raise AxureError('Layer operations require widgets with the same parent')
+        _check_context(self, expected)
+        self._native_selection([before[key]['handle'] for key in chosen])
+        _check_context(self, expected)
+        self.b.invoke_on(self._command(commands[action.lower()]), 'RHhc')
+        _check_context(self, expected)
+        after = inventory(self, package)
+        if set(before) != set(after) or not _originals_unchanged(before, after):
+            raise AxureError('Native layer operation changed object identity or membership; inspect the page')
+        return names
 
-        Only SendToBack is used: the collection's other move primitives (kJnm/rJ4l/NJ4z) either
-        duplicate entries or throw, and Remove+Add drops a widget's internal sub-objects (which is
-        how a TextArea silently loses its text). Pushing every *other* widget to the back is the
-        same as raising the selected one to the front, without touching its structure.
-        """
-        objects = self.objects(package)
-        action = action.lower()
-        handles = [self.resolve_widget(package, n) for n in names]
-        if action not in ("front", "back"):
-            raise AxureError("z-order supports front and back")
-
-        # NOTE: JX48.mJ4n has no reliable "move to index" primitive. SendToBack is the only one that
-        # does not corrupt the collection (kJnm/rJ4l duplicate entries, Remove+Add drops sub-objects
-        # such as a TextArea's TextPanel, which silently loses the text). It is applied per widget,
-        # so with several names the last one processed wins.
+    def _native_selection(self, handles: list[int]) -> None:
+        editor = self.b.get_on(self.client, 'Editor')['$h']
+        selection = self.b.get_on(editor, 'Selection')['$h']
+        self.b.invoke_on(selection, 'Clear')
         for handle in handles:
-            self.b.invoke_on(objects, "SendToBack", [{"$h": handle}])
-        return [self.widget_info(h).get("Name") for h in handles]
+            self.b.invoke_on(selection, 'Add', [{'$h': handle}])
 
     def _position(self, objects: int, widget: int) -> int:
         """Index of a widget inside the DiagramObjects collection."""
+        identity = self.b.identity(widget)['id']
         for index, item in enumerate(self.b.iter(objects, limit=4000) or []):
-            if isinstance(item, dict) and item.get("$h") == widget:
+            if isinstance(item, dict) and '$h' in item and self.b.identity(item['$h'])['id'] == identity:
                 return index
         return -1
 
@@ -1831,8 +2088,26 @@ class Axure:
         return self.widget_info(widget)
 
     def delete_widget(self, package: int, name: str = "", handle: int | None = None) -> bool:
+        from .windows_copy import inventory, _context, _check_context, _subtree, _originals_unchanged
+        expected = _context(self)
         widget = self.resolve_widget(package, name, handle)
-        return bool(self.b.invoke_on(self.objects(package), "Remove", [{"$h": widget}]))
+        before = inventory(self, package)
+        key = self.b.identity(widget)['id']
+        if key not in before:
+            raise AxureError('Delete requires a page widget or group member')
+        if handle is None and name and sum(self.b.get_on(r['handle'], 'Name') == name for r in before.values()) != 1:
+            raise AxureError('Ambiguous deletion name; provide widget_id')
+        removed = set(_subtree(before, key))
+        _check_context(self, expected)
+        self._native_selection([widget])
+        _check_context(self, expected)
+        self.b.invoke_on(self._command('Delete'), 'RHhc')
+        _check_context(self, expected)
+        after = inventory(self, package)
+        remaining = {k:r for k,r in before.items() if k not in removed}
+        if set(after) != set(remaining) or not _originals_unchanged(remaining, after):
+            raise AxureError('Native deletion did not remove exactly the requested subtree; inspect the page')
+        return True
 
     def clear_widgets(self, package: int) -> int:
         removed = 0

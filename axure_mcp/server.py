@@ -301,11 +301,13 @@ TOOLS += PAGE_TOOLS + [
     },
     {
         "name": "axure_add_interaction",
-        "description": ("Attach an interaction: widget --event--> case --action--> target. All 17 "
-                        "action kinds persist across save/reload. set_panel_state takes value=state "
+        "description": ("Attach an interaction: widget --event--> case --action--> target. The 17 "
+                        "action kinds have representative Windows browser regressions. set_panel_state takes value=state "
                         "name or 1-based index; set_opacity takes 0-1 (stored as a percent); "
-                        "move/rotate/resize take a number applied to the target; enable_disable "
-                        "takes mode; panel_order/expand_collapse take value 1/0."),
+                        "move takes an X offset, rotate a clockwise angle, resize a height; enable_disable "
+                        "takes mode; panel_order/expand_collapse take value 1/0. set_image needs image_base64; "
+                        "apply_style needs style; link_frame needs an inlineframe and target_page_id. "
+                        "expand_collapse requires an existing native tree node."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -331,6 +333,9 @@ TOOLS += PAGE_TOOLS + [
                                     "pass the 1-based state index or the state name (string).")},
                 "mode": {"type": "string", "enum": ["Enable", "Disable", "Toggle"],
                          "description": "For action=enable_disable."},
+                "image_base64": {"type": "string", "description": "Required embedded image bytes for action=set_image (Windows)."},
+                "filename": {"type": "string", "description": "Embedded image filename; default image.png."},
+                "style": {"type": "object", "description": "Required for apply_style (Windows): fill/text_color/border_color, border_width/corner_radius/font_size, opacity (0-1)."},
                 "target_page_id": {"type": "string", "description": "Page id to open."},
                 "link_type": {"type": "string", "enum": ["Current", "New", "Popup", "Parent"]},
                 "actions": {"type": "array", "items": {"type": "object"},
@@ -568,8 +573,8 @@ TOOLS += PAGE_TOOLS + [
     },
     {
         "name": "axure_set_image",
-        "description": ("Embed an image into an ImageBox (base64 PNG/JPEG). Note: Axure only accepts the "
-                        "first Image assignment for a widget - re-creating the widget is required to change it."),
+        "description": ("Embed or replace an ImageBox image in place (base64 PNG/JPEG). Verify exact stored "
+                        "bytes; restore the previous image if replacement readback fails."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1218,7 +1223,8 @@ def tool_axure_add_interaction(args: dict) -> dict:
                                  target_widget=args.get("target_widget"),
                                  fade=args.get("fade"),
                                  value=args.get("value"),
-                                 mode=args.get("mode"))
+                                 mode=args.get("mode"),
+                                 **{key: args[key] for key in ('image_base64', 'filename', 'style') if key in args})
     app.save(package)
     return _json({"page": page_name, **result, "saved": True})
 
@@ -1421,8 +1427,7 @@ def tool_axure_style_page(args: dict) -> dict:
     package, page_id, page_name = _open(app, args.get("page_id"), args.get("page_name"))
     applied = app.set_page_style(package, args.get("fill"))
     app.save(package)
-    return _json({"page": page_name, "applied": applied, "saved": True,
-                  "note": "the in-session canvas read may lag; the persisted value is authoritative"})
+    return _json({"page": page_name, "applied": applied, "saved": True})
 
 
 def tool_axure_get_page_style(args: dict) -> dict:

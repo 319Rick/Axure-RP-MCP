@@ -279,6 +279,63 @@ class GroupEditModel(CopyModel):
         return super().invoke_on(handle, method, args)
 
 
+class ComplexCopyModel(CopyModel):
+    def __init__(self, corrupt=None):
+        super().__init__()
+        self.corrupt = corrupt
+        contents = {
+            'image': {'kind': 'image', 'bytes': 80, 'sha256': 'original-image-hash'},
+            'table': {'kind': 'table', 'rows': 1, 'columns': 1,
+                      'cells': [{'text': '中文单元格', 'style': {'Fill': '#2468AC'}}]},
+            'droplist': {'kind': 'list', 'items': ['甲', '乙'], 'selected': [1]},
+            'listbox': {'kind': 'list', 'items': ['甲', '乙'], 'selected': [0]},
+        }
+        for key, (kind, content) in enumerate(contents.items(), 2):
+            self.nodes[key] = self.node(kind, WIDGET_TYPES[kind], 9, False)
+            self.nodes[key]['content'] = content
+
+    def widget_content(self, handle):
+        return copy.deepcopy(self.nodes[handle]['content'])
+
+    def invoke_on(self, handle, method, args=None):
+        result = super().invoke_on(handle, method, args)
+        if method == 'Paste' and self.corrupt:
+            node = next(node for key, node in self.nodes.items() if key >= 30
+                        and node['kind'] == WIDGET_TYPES[self.corrupt])
+            if self.corrupt == 'image': node['content']['sha256'] = 'different-same-length-image'
+            elif self.corrupt == 'table': node['content']['cells'][0]['style']['Fill'] = '#FFFFFF'
+            elif self.corrupt == 'dynamicpanel': node['content']['states'][0]['name'] = 'lost state name'
+            else: node['content']['selected'] = []
+        return result
+
+
+class ComplexWindowsCopyTests(unittest.TestCase):
+    def test_changed_panel_state_rolls_back_the_entire_group(self):
+        app = ComplexCopyModel(corrupt='dynamicpanel')
+        app.nodes[3]['kind'] = WIDGET_TYPES['dynamicpanel']
+        app.nodes[3]['content'] = {'kind': 'dynamicpanel', 'states': [{'name': 'original state', 'widgets': []}]}
+        original = copy.deepcopy(app.nodes)
+        with self.assertRaisesRegex(AxureError, 'rolled back'):
+            copy_widget(app, 1, name='group')
+        self.assertEqual(app.nodes, original)
+
+    def test_mixed_complex_group_carries_all_verified_content(self):
+        app = ComplexCopyModel()
+        result = copy_widget(app, 1, name='group', new_name='complex_copy')
+        self.assertEqual(result['copied_objects'], 5)
+        for source, cloned in [(2, 31), (3, 32), (4, 33), (5, 34)]:
+            self.assertEqual(app.nodes[source]['content'], app.nodes[cloned]['content'])
+
+    def test_changed_image_cell_style_or_list_selection_rolls_back_full_group(self):
+        for kind in ['image', 'table', 'droplist', 'listbox']:
+            with self.subTest(kind=kind):
+                app = ComplexCopyModel(corrupt=kind)
+                original = copy.deepcopy(app.nodes)
+                with self.assertRaisesRegex(AxureError, 'rolled back'):
+                    copy_widget(app, 1, name='group')
+                self.assertEqual(app.nodes, original)
+
+
 class WindowsGroupEditTests(unittest.TestCase):
     def test_remove_does_not_reinsert_an_already_registered_member(self):
         app = GroupEditModel()

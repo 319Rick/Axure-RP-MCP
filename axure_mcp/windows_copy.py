@@ -5,16 +5,27 @@ from .ops import AxureError, WIDGET_TYPES
 
 LAYER = WIDGET_TYPES['group']
 RECOVERABLE = frozenset(WIDGET_TYPES[k] for k in ('button', 'shape', 'textbox', 'textarea'))
+CONTENT_TYPES = frozenset(WIDGET_TYPES[k] for k in ('image', 'table', 'droplist', 'listbox', 'dynamicpanel'))
+CHECKED_GROUP_TYPES = RECOVERABLE | CONTENT_TYPES | {LAYER}
 
 
-def inventory(app, package):
+def inventory(app, package, limit=4000, require_complete=False):
     """Visit layers only; avoid entering table cells, repeater data and panel states."""
     result, layers = {}, set()
 
     def walk(collection, parent=None, depth=0):
         if depth > 8:
             raise AxureError('Group nesting exceeds the checked copy limit')
-        for entry in app.b.iter(collection, limit=4000) or []:
+        if require_complete:
+            count = int(app.b.get_on(collection, 'Count'))
+            if not 0 <= count <= limit:
+                raise AxureError('Widget collection exceeds the checked copy limit')
+            entries = app.b.iter(collection, limit=count + 1) or []
+            if len(entries) != count:
+                raise AxureError('Widget collection readback is incomplete')
+        else:
+            entries = app.b.iter(collection, limit=limit) or []
+        for entry in entries:
             handle = entry.get('$h')
             if handle is None:
                 continue
@@ -36,10 +47,16 @@ def inventory(app, package):
 
 def signature(app, package, handle):
     info = app.widget_info(handle)
-    return {'text': info.get('Text'), 'visible': info.get('Visible'),
+    result = {'text': info.get('Text'), 'visible': info.get('Visible'),
             'width': info.get('Width'), 'height': info.get('Height'),
             'style': app.widget_style(package, handle=handle),
             'interactions': app.interactions(handle)}
+    if app.b.identity(handle)['type'] in CONTENT_TYPES:
+        content = app.widget_content(handle)
+        if content is None:
+            raise AxureError('Complex widget content could not be verified')
+        result['content'] = content
+    return result
 
 
 def _originals_unchanged(before, after):
@@ -126,8 +143,8 @@ def copy_widget(app, package, name='', handle=None, x=None, y=None, new_name=Non
         raise AxureError('Source widget is not in the current page')
     source_tree = _subtree(before, source_id)
     if before[source_id]['type'] == LAYER or before[source_id]['parent'] is not None:
-        if any(before[key]['type'] not in RECOVERABLE | {LAYER} for key in source_tree):
-            raise AxureError('Grouped copying currently supports layers, buttons, shapes and text fields only; no changes made')
+        if any(before[key]['type'] not in CHECKED_GROUP_TYPES for key in source_tree):
+            raise AxureError('Grouped copying does not support this child type yet; no changes made')
     if handle is None and name:
         matches = [r for r in before.values() if app.b.get_on(r['handle'], 'Name') == name]
         if len(matches) != 1:
