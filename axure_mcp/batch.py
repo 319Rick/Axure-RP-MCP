@@ -11,6 +11,9 @@ LIMIT = 60
 STYLE = {'fill': 'FillARGB', 'text_color': 'ForeGroundFillARGB',
          'border_color': 'BorderFillARGB', 'corner_radius': 'CornerRadius',
          'border_width': 'BorderWidth', 'font_size': 'FontSize'}
+PADDING = ('PaddingLeft', 'PaddingTop', 'PaddingRight', 'PaddingBottom')
+ALIGN = {'align': ('HorizontalAlignment', {'left': 'Near', 'center': 'Center', 'right': 'Far'}),
+         'valign': ('VerticalAlignment', {'top': 'Near', 'middle': 'Center', 'bottom': 'Far'})}
 GEOMETRY = ('x', 'y', 'width', 'height')
 TEXT = {'type': 'string'}
 FLAG = {'type': 'boolean'}
@@ -25,8 +28,15 @@ def tools():
     entry = obj({
         'name': TEXT, 'kind': {'type': 'string', 'enum': list(KINDS)},
         'text': TEXT, 'visible': FLAG,
-        'style': obj({k: TEXT if k.endswith('color') or k == 'fill' else
-                      {'type': 'number', 'minimum': 0} for k in STYLE}),
+        'style': obj({
+            **{k: TEXT if prop.endswith('ARGB') else {'type': 'number', 'minimum': 0}
+               for k, prop in STYLE.items()},
+            **{k: {'type': 'string', 'enum': list(mapping)} for k, (_, mapping) in ALIGN.items()},
+            'bold': FLAG,
+            'padding': {'type': 'array', 'minItems': 4, 'maxItems': 4,
+                        'description': 'Left, top, right, bottom in page units.',
+                        'items': {'type': 'number', 'minimum': 0, 'maximum': 1000}},
+        }),
         'actions': {'type': 'array', 'maxItems': 12, 'description': 'Ordered OnClick actions.',
                     'items': obj({'action': {'type': 'string', 'enum': [
                         'native_back', 'navigate', 'wait', 'show_hide']},
@@ -86,6 +96,12 @@ def validate(args, write, validate_value):
         if any(not math.isfinite(row[k]) for k in GEOMETRY if k in row):
             raise AxureError('Geometry must be finite')
         for k, value in row.get('style', {}).items():
+            if k == 'padding':
+                if len(value) != 4 or not all(0 <= side <= 1000 for side in value):
+                    raise AxureError('Expected four padding values in the range 0-1000')
+                continue
+            if k in ALIGN or k == 'bold':
+                continue
             if STYLE[k].endswith('ARGB'):
                 if not re.fullmatch(r'#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})', value):
                     raise AxureError('Expected #RRGGBB or #AARRGGBB')
@@ -171,6 +187,21 @@ def inspect(app, package, rows, exact):
         if row.get('style'):
             style = app.widget_style(package, handle=h)
             for field, expected in row['style'].items():
+                if field == 'padding':
+                    for side, size in zip(PADDING, expected):
+                        value = style.get(side)
+                        check(name, 'style.' + side, type(value) in (int, float) and abs(value-size) < .01)
+                    continue
+                if field in ALIGN:
+                    attribute, mapping = ALIGN[field]
+                    check(name, 'style.' + field, style.get(attribute) == mapping[expected])
+                    continue
+                if field == 'bold':
+                    actual = style.get('Bold')
+                    if isinstance(actual, str):
+                        actual = {'TRUE': True, 'FALSE': False}.get(actual.upper())
+                    check(name, 'style.bold', actual is expected)
+                    continue
                 actual = style.get(STYLE[field])
                 if isinstance(expected, str):
                     expected = ('#FF'+expected[1:] if len(expected) == 7 else expected).upper()

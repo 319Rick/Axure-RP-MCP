@@ -2,13 +2,43 @@
 
 让支持 MCP 的 AI 客户端读取和编辑桌面 Axure RP 工程，使用 Axure 原生元件并保存为可编辑的 `.rp` 文件。
 
-**Axure RP 11_MCP_v0.4** · 程序版本 `0.4.0` · 独立标签 `v0.4.0`
+**Axure RP 11_MCP_v0.5** · 程序版本 `0.5.0` · 独立标签 `v0.5.0`
 
-Windows 新增 `axure_batch_write` 与 `axure_verify_page`。一页内先建立具名元件，再绑定交互，读回一致才保存一次。重开文件后可复用同一份清单，定位出错元件和字段。详情见 [v0.4 发布说明](docs/RELEASE_v0.4.md)。
+Windows 新增 `axure_add_native_cases`，能在页面载入、点击和左右滑动时按项目变量执行不同动作。批量写入和校验增加了内距、对齐和粗体检查。详情见 [v0.5 发布说明](docs/RELEASE_v0.5.md)。
 
 从两个入口打开同一详情时，`axure_add_interaction` 的 `native_back` 可返回实际来源。读回 `InitialVisible` 可核对初始隐藏状态，避免把编辑器临时显示的内容当成预览初始状态。
 
 这是基于 [KevinXu07/axure-rp-mcp](https://github.com/KevinXu07/axure-rp-mcp) 的 MIT 许可派生项目。本仓库聚焦 Windows 上的连接稳定性、版本检查、真实工程回归和清晰的迭代记录。上游版权与许可已保留，详见 [NOTICE](NOTICE.md) 和 [LICENSE](LICENSE)。项目与 Axure 官方无隶属关系。
+
+
+## Windows 原生分支交互
+
+`axure_add_native_cases` 在已保存、已指定的测试副本上给一个具名元件新增一个事件。支持 `OnLoad`、`OnClick` 和动态面板的 `OnSwipeLeft`、`OnSwipeRight`。每次绑定最多四个有序分支，每个分支最多十二个动作。用 `equals` 或 `differs` 比较项目变量，最后一个无条件分支可作为默认路径。
+
+先调用 `axure_list_pages` 取得页面 ID。下面的示例在向右滑动时将状态设为开启，并展示已启用提示。初次调用默认只检查目标、变量和事件冲突。将 `dry_run` 改为 `false` 才会写入。使用独立副本，指定目标文件，先建好面板和提示元件。
+
+```json
+{
+  "page_id": "11111111-1111-1111-1111-111111111111",
+  "widget": "exampleSwitch",
+  "event": "OnSwipeRight",
+  "variable": "ExampleAccess",
+  "create_if_missing": true,
+  "dry_run": true,
+  "cases": [
+    {
+      "when": {"differs": "1"},
+      "actions": [
+        {"action": "assign", "value": "1"},
+        {"action": "show", "target": "exampleEnabled"}
+      ]
+    }
+  ]
+}
+```
+
+变量取值为字符串 `0`、`1`、`2`，新建变量初值为 `0`。开关可用 `0` 表示初始关闭、`1` 表示开启、`2` 表示已关闭。原生动作还支持隐藏、水平位移和当前窗口跳转。已有同名事件会被拒绝。每次写入后检查分支及动作数量并保存。部分写入失败时先检查副本再决定是否重试。建议保存后重启编辑器并重新生成预览，核实新变量及条件。变量适用于演示会话，实际产品应在服务端重新判断权限。
+
 
 ## 可以做什么
 
@@ -19,9 +49,9 @@ Windows 新增 `axure_batch_write` 与 `axure_verify_page`。一页内先建立�
 - 保存、另存、原生截图渲染，并通过重新加载核对结果。
 - 检查运行版本、必要接口签名、当前文档和阻塞对话框。
 
-Windows 当前提供 **48 个 MCP 工具**和 **17 类独立元件创建入口**。这表示接口数量，不代表所有参数组合均已完成真实回归。具体范围见 [验证说明](docs/VERIFICATION.md)。
+Windows 当前提供 **49 个 MCP 工具**和 **17 类独立元件创建入口**。这表示接口数量，不代表所有参数组合均已完成真实回归。具体范围见 [验证说明](docs/VERIFICATION.md)。
 
-## v0.4 验证环境
+## v0.5 验证环境
 
 | 项目 | 范围 |
 | --- | --- |
@@ -99,6 +129,8 @@ Windows 当前提供 **48 个 MCP 工具**和 **17 类独立元件创建入口**
 ```json
 {"page_name":"Demo","widgets":[{"name":"backButton","actions":[{"action":"native_back"}]},{"name":"hint","visible":false}]}
 ```
+
+Windows 版的批量写入和页面校验可额外指定 `style.padding`（左、上、右、下四个数值）、`style.align`（`left`、`center`、`right`）、`style.valign`（`top`、`middle`、`bottom`）与 `style.bold`（布尔值）。示例为 `"style": {"padding": [16, 0, 16, 0], "align": "left", "valign": "middle", "bold": true}`。偏差会按边报告，例如 `style.PaddingRight`。
 
 每次只追加一页的 1–60 个新元件。写入失败可能留下部分编辑，先检查当前工作副本，切勿直接重发。该调用不提供事务回滚。已存在元件请用原有单元件编辑工具。
 

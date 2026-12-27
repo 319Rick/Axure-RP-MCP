@@ -1,5 +1,11 @@
 # 更新日志
 
+## [0.5.0] — Axure RP 11_MCP_v0.5
+
+- Windows 新增 `axure_add_native_cases`，支持按项目变量分支执行点击、滑动和载入交互，默认预检，拒绝覆盖已有事件。
+- `axure_batch_write`、`axure_verify_page` 支持内距、对齐和粗体。读回时兼容编辑器返回的布尔字符串。
+- 修复创建动态面板时空文本引发的异常。版本范围、走查结果和历史回退限制见 [v0.5 说明](docs/RELEASE_v0.5.md)。
+
 ## [0.4.0] — Axure RP 11_MCP_v0.4
 
 - Windows 的 `axure_add_interaction` 支持原生 `native_back`，按访问历史返回。

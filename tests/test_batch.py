@@ -82,6 +82,30 @@ class ScreenTests(unittest.TestCase):
         with self.assertRaises(AxureError):
             validate([sample()], False, dry_run=True)
 
+    def test_layout_contract(self):
+        style = dict(align='left', valign='middle', padding=[12, 4, 8, 4], bold=True)
+        validate([sample(style=style)])
+        validate([dict(name='label', style=style)], write=False)
+        for bad in (dict(align='top'), dict(valign='right'), dict(bold=1),
+                    dict(padding=[]), dict(padding=[1, 2, 3, 4, 5]),
+                    dict(padding=[1, -1, 0, 0]), dict(padding=[0, 1, True, 0])):
+            with self.subTest(style=bad), self.assertRaises(AxureError):
+                validate([sample(style=bad)])
+
+    def test_layout_readback_reports_each_difference(self):
+        self.index.return_value = {'label': [('label', {'handle': 12})]}
+        self.app.widget_info.return_value = {}
+        self.app.widget_style.return_value = dict(
+            HorizontalAlignment='Near', VerticalAlignment='Center', Bold='FALSE',
+            PaddingLeft=16, PaddingTop=0, PaddingRight=8, PaddingBottom=0)
+        style = dict(align='left', valign='middle', padding=[16, 0, 8, 0], bold=False)
+        row = dict(name='label', style=style)
+        self.assertTrue(original_inspect(self.app, 1, [row], False)['ok'])
+        style.update(align='right', bold=True, padding=[12, 0, 8, 6])
+        errors = original_inspect(self.app, 1, [row], False)['mismatches']
+        self.assertEqual({e['field'] for e in errors},
+                         {'style.align', 'style.bold', 'style.PaddingLeft', 'style.PaddingBottom'})
+
     def test_dry_run_never_saves(self):
         self.assertFalse(self.run_batch(dry_run=True)['saved'])
         self.app.add_widget.assert_not_called()

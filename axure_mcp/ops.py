@@ -307,6 +307,12 @@ class Axure:
         if type_name is None:
             raise AxureError(f"unknown widget kind {kind!r}; known: {sorted(WIDGET_TYPES)}")
 
+        # Panel captions are not writable. Reject before constructing or inserting anything.
+        if kind_key == 'dynamicpanel':
+            if text:
+                raise AxureError('Dynamic panels have no text. Add text to a state instead.')
+            text = None
+
         if kind_key == "shape":
             # VectorShape(btdo, Axure.Platform.Shape, name, VectorLegacyType, bool)
             widget = self.b.ctor(type_name, [{"$h": package}, shape,

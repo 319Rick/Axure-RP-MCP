@@ -27,7 +27,7 @@ from .lock import bridge_lock
 from .ops import WIDGET_TYPES, Axure, AxureError
 from .version import __version__
 
-from . import batch
+from . import batch, native_cases
 
 SERVER_NAME = "axure-rp-11"
 SERVER_VERSION = __version__
@@ -1498,6 +1498,8 @@ HANDLERS = {
 
 
 TOOLS.extend(batch.tools())
+if sys.platform == 'win32':
+    TOOLS.append(native_cases.tool())
 
 
 def _batch_screen(args, write):
@@ -1508,6 +1510,19 @@ def _batch_screen(args, write):
     app = _app()
     _guard_target(app, tool, args)
     return _json(batch.execute(app, args, write, lambda: _guard_target(app, tool, args)))
+
+
+def tool_axure_add_native_cases(args):
+    native_cases.validate(args, _validate_value)
+    if sys.platform != 'win32' or not _expected_file():
+        raise AxureError('Native cases require a pinned, saved Windows test copy')
+    app = _app()
+    guard = lambda: _guard_target(app, 'axure_add_native_cases', args)
+    return _json(native_cases.execute(app, args, guard))
+
+
+if sys.platform == 'win32':
+    HANDLERS['axure_add_native_cases'] = tool_axure_add_native_cases
 
 
 HANDLERS["axure_batch_write"] = lambda args: _batch_screen(args, True)
