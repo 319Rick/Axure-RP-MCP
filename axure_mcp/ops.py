@@ -404,6 +404,13 @@ class Axure:
             except BridgeError:
                 pass
         info["handle"] = widget
+        try:
+            initial_visible = self.b.get_on(self._style_handle(widget), "Visible")
+        except BridgeError:
+            pass
+        else:
+            if isinstance(initial_visible, bool):
+                info["InitialVisible"] = initial_visible
         return info
 
     def widgets(self, package: int, deep: bool = False) -> list[dict]:
@@ -893,6 +900,16 @@ class Axure:
         """Create one IxAction object. Returns (handle, deferred) - deferred value setters must
         run after the action has been inserted into its case (None when there is nothing to set)."""
         action_lower = action.lower()
+        if action_lower == "native_back":
+            if target_page_id or link_type != "Current":
+                raise AxureError("native_back uses Current and takes no page id")
+            target = self.b.ctor('Axure.DocumentModel.Interaction.IxTarget',
+                                 [{'$h': package}])['$h']
+            self.b.set_on(target, 'TargetType', 'BackUrl')
+            window = self.b.ctor('Axure.DocumentModel.Interaction.IxLinkWindowAction',
+                                 [{'$h': package}, 'Current'])['$h']
+            self.b.set_on(window, 'Target', {'$h': target})
+            return window, None
         if action_lower in ("navigate", "openlink", "link"):
             if not target_page_id:
                 raise AxureError("navigate action needs target_page_id")
@@ -1043,7 +1060,7 @@ class Axure:
             deferred = {"kind": action_lower, "path": path, "value": value}
         else:
             raise AxureError(
-                f"unknown action {action!r}; supported: navigate, close, wait, scroll_to, focus, "
+                f"unknown action {action!r}; supported: navigate, native_back, close, wait, scroll_to, focus, "
                 "show_hide, set_panel_state, set_opacity, move, rotate, resize, set_image, "
                 "apply_style, enable_disable, link_frame, panel_order, expand_collapse")
 
@@ -2082,6 +2099,9 @@ class Axure:
         if text is not None:
             self.b.set_on(widget, "Text", str(text))
         if visible is not None:
+            # Visible/ForceVisible can be temporary editor state. The writable
+            # style proxy owns the persisted initial prototype visibility.
+            self.b.set_on(self._style_handle(widget), "Visible", bool(visible))
             self.b.set_on(widget, "Visible", bool(visible))
         if new_name:
             self.b.set_on(widget, "Name", new_name)

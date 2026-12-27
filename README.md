@@ -2,11 +2,11 @@
 
 让支持 MCP 的 AI 客户端读取和编辑桌面 Axure RP 工程，使用 Axure 原生元件并保存为可编辑的 `.rp` 文件。
 
-**本版：Axure RP 11_MCP_v0.3** · 程序版本 `0.3.0` · 发布标签 `v0.3.0`
+**Axure RP 11_MCP_v0.4** · 程序版本 `0.4.0` · 独立标签 `v0.4.0`
 
-相比 v0.2，本版扩展复杂内容复制校验，修复图片替换、交互、层级和整组删除等问题。旧版本保留独立标签与附件；完整差异见 [v0.3 发布说明](docs/RELEASE_v0.3.md)。
+Windows 新增 `axure_batch_write` 与 `axure_verify_page`。一页内先建立具名元件，再绑定交互，读回一致才保存一次。重开文件后可复用同一份清单，定位出错元件和字段。详情见 [v0.4 发布说明](docs/RELEASE_v0.4.md)。
 
-v0.3 修复图片缓存、表格列宽、批量交互顺序、页面导航、面板状态切换、层级调整和整组删除，扩展复杂内容的复制校验。**161 项自动测试通过，46 个工具的代表性实机回归全部通过，17 类交互均完成浏览器运行验证及重启后复验。** 详细结果与边界见 [验证说明](docs/VERIFICATION.md)。v0.2 发布包不包含这些改动。
+从两个入口打开同一详情时，`axure_add_interaction` 的 `native_back` 可返回实际来源。读回 `InitialVisible` 可核对初始隐藏状态，避免把编辑器临时显示的内容当成预览初始状态。
 
 这是基于 [KevinXu07/axure-rp-mcp](https://github.com/KevinXu07/axure-rp-mcp) 的 MIT 许可派生项目。本仓库聚焦 Windows 上的连接稳定性、版本检查、真实工程回归和清晰的迭代记录。上游版权与许可已保留，详见 [NOTICE](NOTICE.md) 和 [LICENSE](LICENSE)。项目与 Axure 官方无隶属关系。
 
@@ -19,9 +19,9 @@ v0.3 修复图片缓存、表格列宽、批量交互顺序、页面导航、面
 - 保存、另存、原生截图渲染，并通过重新加载核对结果。
 - 检查运行版本、必要接口签名、当前文档和阻塞对话框。
 
-Windows 当前提供 **46 个 MCP 工具**和 **17 类独立元件创建入口**。这表示接口数量，不代表所有参数组合均已完成真实回归。具体范围见 [验证说明](docs/VERIFICATION.md)。
+Windows 当前提供 **48 个 MCP 工具**和 **17 类独立元件创建入口**。这表示接口数量，不代表所有参数组合均已完成真实回归。具体范围见 [验证说明](docs/VERIFICATION.md)。
 
-## v0.3 已验证环境
+## v0.4 验证环境
 
 | 项目 | 范围 |
 | --- | --- |
@@ -78,7 +78,31 @@ Windows 当前提供 **46 个 MCP 工具**和 **17 类独立元件创建入口**
    python tools/doctor.py --port 41999 --file "<WORKING_COPY.rp>"
    ```
 
-## 本版重点改进
+## 批量写入和重开校验
+
+在独立工作副本上设置 `AXURE_EXPECTED_FILE` 并核对工程。指定唯一页面，先预检，再将 `dry_run` 改为 `false` 写入。
+
+```json
+{
+  "page_name": "Demo",
+  "dry_run": true,
+  "widgets": [
+    {"kind":"button","name":"backButton","text":"返回","x":24,"y":24,"width":90,"height":40,
+     "actions":[{"action":"native_back"}]},
+    {"kind":"shape","name":"hint","text":"已记录","x":24,"y":80,"width":160,"height":36,"visible":false}
+  ]
+}
+```
+
+用 `axure_verify_page` 核对同一页面时，移除 `dry_run`。例如下列请求只关心原生返回和初始可见性，结果中的 `ok` 为 `false` 时查看 `mismatches`。
+
+```json
+{"page_name":"Demo","widgets":[{"name":"backButton","actions":[{"action":"native_back"}]},{"name":"hint","visible":false}]}
+```
+
+每次只追加一页的 1–60 个新元件。写入失败可能留下部分编辑，先检查当前工作副本，切勿直接重发。该调用不提供事务回滚。已存在元件请用原有单元件编辑工具。
+
+## v0.3 主要改进
 
 | 改进 | 实际行为 |
 | --- | --- |
@@ -100,7 +124,7 @@ Windows 当前提供 **46 个 MCP 工具**和 **17 类独立元件创建入口**
 - 文本内链接需要富文本宿主，不能作为独立元件创建。
 - v0.3 的图片原位替换核对完整字节，失败时恢复并核对旧图。已验证同名、同长度和不同长度的 PNG；其他图片格式尚未逐项验收。v0.2 发布包仍保留旧行为。
 - 表格读取和复制校验上限为 10000 个单元格，列表上限为 2000 项；每个面板最多 200 个状态，嵌套深度最多 8 层，面板快照共最多 2000 个元件。超过上限或读回不完整时拒绝。表格更新尚无完整事务回滚保证。
-- 17 类交互的代表性 OnClick 路径已通过浏览器验证，其他事件和全部参数组合未逐项覆盖。图片交互要求 `image_base64` 和 image 目标；样式交互要求非空 `style`；框架链接要求 inlineframe 目标及 `target_page_id`。树展开/收起要求已有原生树节点，未增加独立树创建入口。
+- v0.3 中 17 类交互的代表性 OnClick 路径已通过浏览器验证，其他事件和全部参数组合未逐项覆盖。图片交互要求 `image_base64` 和 image 目标；样式交互要求非空 `style`；框架链接要求 inlineframe 目标及 `target_page_id`。树展开/收起要求已有原生树节点，未增加独立树创建入口。
 - `move.value` 是 X 方向偏移；`rotate.value` 是顺时针角度；`resize.value` 设置高度，保持原宽度。样式交互支持 fill、text_color、border_color、border_width、corner_radius、font_size、opacity。透明度范围为 0–1；置顶与树展开标记使用 1/0。
 - 层级调整支持 front/back/forward/backward，所选名字需唯一且具有同一父组。删除页面元件或组成员使用原生命令，并核对整棵删除子树；普通整组删除的撤销/重做已验证。
 - 启动器检测到桥接不等于目标工程已加载；恢复提示等对话框需要先处理，不能仅凭端口在线开始写入。

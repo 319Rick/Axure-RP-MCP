@@ -78,6 +78,25 @@ class NativeMutationTests(unittest.TestCase):
 
 
 class WindowsWidgetTests(unittest.TestCase):
+    def test_visibility_update_persists_initial_style_and_updates_editor_state(self):
+        for visible in (False, True):
+            bridge=Mock();app=Axure(bridge=bridge)
+            app.resolve_widget=Mock(return_value=10)
+            app._style_handle=Mock(return_value=20)
+            app.set_rect=Mock()
+            app.widget_info=Mock(return_value={'InitialVisible':visible})
+            result=app.update_widget(1,handle=10,x=0,y=0,width=50,height=30,visible=visible)
+            self.assertEqual(result['InitialVisible'],visible)
+            bridge.set_on.assert_any_call(20,'Visible',visible)
+            bridge.set_on.assert_any_call(10,'Visible',visible)
+
+    def test_widget_info_keeps_editor_visibility_separate_from_initial_state(self):
+        bridge=Mock();app=Axure(bridge=bridge);app._style_handle=Mock(return_value=20)
+        bridge.get_on.side_effect=lambda handle,prop: False if handle==20 and prop=='Visible' else (True if prop=='Visible' else None)
+        info=app.widget_info(10)
+        self.assertTrue(info['Visible'])
+        self.assertFalse(info['InitialVisible'])
+
     def test_empty_interactions_do_not_scan_the_entire_page(self):
         bridge=Mock();app=Axure(bridge=bridge)
         app._ix_map=Mock(return_value=10)
@@ -247,6 +266,7 @@ class WindowsWidgetTests(unittest.TestCase):
         bridge = Mock()
         app = Axure(bridge=bridge)
         app.resolve_widget = Mock(return_value=10)
+        app._style_handle = Mock(return_value=20)
         result = app.set_rich_text(1, name='paragraph', paragraphs=['第一段', '第二段'])
         bridge.set_on.assert_called_once_with(10, 'Text', '第一段\n第二段')
         self.assertEqual(result['mode'], 'rich-text')

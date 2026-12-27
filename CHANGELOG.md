@@ -1,5 +1,13 @@
 # 更新日志
 
+## [0.4.0] — Axure RP 11_MCP_v0.4
+
+- Windows 的 `axure_add_interaction` 支持原生 `native_back`，按访问历史返回。
+- 新增 `axure_batch_write`，先检查目标和引用，分两轮创建及关联，校验通过后保存一次。
+- 新增 `axure_verify_page`，可重开后按名复验元件、样式、初始可见性及点击动作序列，支持 `exact` 总量检查。
+- 修复原型初始隐藏持久化，分开返回 `InitialVisible` 与编辑器的 `Visible`。
+- 支持边界和示例见 [v0.4 发布说明](docs/RELEASE_v0.4.md)。
+
 ## [0.3.0] — Axure RP 11_MCP_v0.3
 
 ### 新增与修复

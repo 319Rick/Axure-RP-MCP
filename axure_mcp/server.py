@@ -27,6 +27,8 @@ from .lock import bridge_lock
 from .ops import WIDGET_TYPES, Axure, AxureError
 from .version import __version__
 
+from . import batch
+
 SERVER_NAME = "axure-rp-11"
 SERVER_VERSION = __version__
 PROTOCOL_VERSION = "2024-11-05"
@@ -316,11 +318,11 @@ TOOLS += PAGE_TOOLS + [
                 "event": {"type": "string",
                           "description": "OnClick, OnMouseOver, OnLoad, OnShow, OnHide, ..."},
                 "action": {"type": "string",
-                           "enum": ["navigate", "close", "wait", "set_opacity", "move", "rotate",
+                           "enum": ["navigate", "native_back", "close", "wait", "set_opacity", "move", "rotate",
                                     "resize", "show_hide", "scroll_to", "focus", "set_image",
                                     "apply_style", "enable_disable", "link_frame", "panel_order",
                                     "expand_collapse", "set_panel_state"],
-                           "description": ("All actions survive a save/reload audit; targets are "
+                           "description": ("Windows native_back follows the actual origin; targets are "
                                            "registered with identity-safe paths.")},
                 "wait_ms": {"type": "integer", "description": "Milliseconds, for action=wait."},
                 "target_widget": {"type": "string",
@@ -874,6 +876,7 @@ def _adapt_tool_for_mac(tool: dict) -> dict:
             "Move sets both X and Y; resize value is a scale factor."
         )
         properties = adapted["inputSchema"]["properties"]
+        properties["action"]["enum"].remove("native_back")
         properties["mode"] = {
             "type": "string",
             "enum": ["Location", "Delta", "To", "By"],
@@ -1044,7 +1047,7 @@ def tool_axure_get_page(args: dict) -> dict:
     widgets = app.widgets(package, deep=args.get("deep", False))
     records = [{k: w.get(k) for k in
                 ("handle", "Name", "FriendlyTypeName", "Text", "X", "Y", "Width", "Height",
-                 "Visible", "group")}
+                 "Visible", "InitialVisible", "group")}
                for w in widgets]
     if hasattr(app, "widget_content"):
         for record in records:
@@ -1209,6 +1212,9 @@ def tool_axure_z_order(args: dict) -> dict:
 def tool_axure_add_interaction(args: dict) -> dict:
     app = _app()
     package, page_id, page_name = _open(app, args.get("page_id"), args.get("page_name"))
+    if sys.platform == "darwin" and (args.get("action") == "native_back" or
+            any(item.get("action") == "native_back" for item in args.get("actions", []))):
+        raise AxureError("native_back is Windows only")
     if args.get("actions"):
         # batch form: one event, one case, N actions - this is what keeps the tree reloadable
         result = app.add_actions(package, name=args.get("name") or "", handle=args.get("widget_id"),
@@ -1489,6 +1495,23 @@ HANDLERS = {
     "axure_get_page_style": tool_axure_get_page_style,
     "axure_list_masters": tool_axure_list_masters,
 }
+
+
+TOOLS.extend(batch.tools())
+
+
+def _batch_screen(args, write):
+    tool = "axure_batch_write" if write else "axure_verify_page"
+    batch.validate(args, write, _validate_value)
+    if write and not _expected_file():
+        raise AxureError("Batch write requires AXURE_EXPECTED_FILE on a saved test copy")
+    app = _app()
+    _guard_target(app, tool, args)
+    return _json(batch.execute(app, args, write, lambda: _guard_target(app, tool, args)))
+
+
+HANDLERS["axure_batch_write"] = lambda args: _batch_screen(args, True)
+HANDLERS["axure_verify_page"] = lambda args: _batch_screen(args, False)
 
 
 for _tool in TOOLS:
