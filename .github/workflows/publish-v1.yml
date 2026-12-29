@@ -18,6 +18,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.head_sha == 'de2462ca2d600a1299f2a75af3b678ef6ca9b1ed' &&
       github.repository == '319Rick/Axure-RP-MCP'
     runs-on: ubuntu-latest
     timeout-minutes: 10
