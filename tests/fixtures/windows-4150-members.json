@@ -6,6 +6,26 @@
     "platform": "windows"
   },
   "members": {
+    "EFql.EFqs": {
+      "methods": [
+        {
+          "name": "iFs8",
+          "params": [],
+          "returns": "Axure.DocumentModel.Objects.Layer"
+        },
+        {
+          "name": "RF4f",
+          "params": [
+            "hJat.OJa9  ",
+            "Axure.DocumentModel.Objects.Layer  "
+          ],
+          "returns": "System.Void"
+        }
+      ],
+      "props": [],
+      "ctors": [],
+      "type": "EFql.EFqs"
+    },
     "Axure.McpServer.DocumentToolService": {
       "type": "Axure.McpServer.DocumentToolService",
       "ctors": [
@@ -23,6 +43,13 @@
             "System.String documentId"
           ],
           "returns": "Axure.McpServer.Dto.SitemapDto"
+        },
+        {
+          "name": "ListComponents",
+          "params": [
+            "System.String documentId"
+          ],
+          "returns": "Axure.McpServer.Dto.ComponentsDto"
         },
         {
           "name": "GetScreenshot",

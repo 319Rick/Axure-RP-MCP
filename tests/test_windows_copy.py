@@ -39,7 +39,10 @@ class CopyModel:
     def objects(self, package): return 100
     def diagram(self, package): return 300
 
-    def identity(self, handle): return {'id': handle, 'type': self.nodes[handle]['kind']}
+    def identity(self, handle):
+        if handle == 300:
+            return {'id': 'requested', 'type': 'diagram'}
+        return {'id': handle, 'type': self.nodes[handle]['kind']}
 
     def iter(self, collection, **kwargs):
         if collection == 100:
@@ -47,6 +50,11 @@ class CopyModel:
         return [{'$h': k} for k, v in self.nodes.items() if v['parent'] == collection - 1000]
 
     def get_on(self, handle, name):
+        if name == 'Count' and handle == 203:
+            return int(not self.selection_cleared)
+        if name == 'Count':
+            return len(self.iter(handle))
+        if name == 'Diagram': return {'$h': 300}
         if name == 'Editor': return {'$h': 201}
         if name == 'LFyv': return {'$h': 202}
         if name == 'Selection': return {'$h': 203}
@@ -81,6 +89,12 @@ class CopyModel:
             self.clipboard_source = args[2]['$arr'][0]['$h']
             self.selection_cleared = False
             return True
+        if method == self.win_symbols['copy_destination']:
+            return {'$h': 9} if getattr(self, 'inside_group', False) else None
+        if method == self.win_symbols['set_copy_destination']:
+            self.mutations.append(('root_destination',))
+            self.inside_group = self.mode == 'stuck_layer'
+            return None
         if method == 'Clear':
             self.selection_cleared = True
             return None
@@ -227,6 +241,65 @@ class WindowsCopyTests(unittest.TestCase):
             copy_widget(app, 1, name='group')
         self.assertEqual(app.nodes, before)
 
+    def test_complete_root_group_with_lost_paste_reply_is_verified_once(self):
+        class LostReply(CopyModel):
+            def invoke_on(self, handle, method, args=None):
+                result = super().invoke_on(handle, method, args)
+                if method == 'Paste':
+                    raise BridgeError('ArgumentOutOfRangeException: lost reply')
+                return result
+
+        app = LostReply()
+        result = copy_widget(app, 1, name='group')
+        self.assertTrue(result['recovery_checked'])
+        self.assertFalse(result['undo_verified'])
+        self.assertEqual(app.nodes[31]['parent'], 30)
+        self.assertEqual(app.mutations.count(('paste',)), 1)
+
+    def test_empty_selection_can_still_route_paste_to_a_previous_group(self):
+        app = CopyModel()
+        app.inside_group = True
+        result = self.run_copy(app)
+        self.assertFalse(result['native_paste_reconciled'])
+        self.assertEqual(app.mutations.count(('root_destination',)), 1)
+        self.assertEqual(app.mutations.count(('paste',)), 1)
+
+    def test_group_context_that_survives_reset_never_gets_a_paste(self):
+        app = CopyModel('stuck_layer')
+        app.inside_group = True
+        before = copy.deepcopy(app.nodes)
+        with self.assertRaisesRegex(AxureError, 'still inside a group'):
+            self.run_copy(app)
+        self.assertEqual(before, app.nodes)
+        self.assertNotIn(('paste',), app.mutations)
+
+    def test_nonempty_or_reselected_destination_stops_before_native_paste(self):
+        for counts in ([1], [0, 1]):
+            with self.subTest(counts=counts):
+                app = CopyModel()
+                baseline = copy.deepcopy(app.nodes)
+                original = app.get_on
+                values = iter(counts)
+
+                def read_selection(handle, field):
+                    if handle == 203 and field == 'Count':
+                        return next(values)
+                    return original(handle, field)
+
+                app.get_on = read_selection
+                with self.assertRaisesRegex(AxureError, 'before Paste'):
+                    self.run_copy(app)
+                self.assertEqual(app.nodes, baseline)
+                self.assertNotIn(('paste',), app.mutations)
+
+    def test_silent_rename_failure_is_not_reported_as_a_success(self):
+        app = CopyModel()
+        before = copy.deepcopy(app.nodes)
+        app.set_on = lambda *args: None
+        with self.assertRaisesRegex(AxureError, 'name readback'):
+            self.run_copy(app)
+        self.assertEqual(app.nodes, before)
+
     def test_incomplete_native_group_paste_rolls_back_leaves_before_layer(self):
         app = CopyModel('partial')
         before = copy.deepcopy(app.nodes)
@@ -310,6 +383,26 @@ class ComplexCopyModel(CopyModel):
 
 
 class ComplexWindowsCopyTests(unittest.TestCase):
+    def test_mixed_control_copy_detects_lost_selection_and_radio_group(self):
+        for kind, prop in [('checkbox', 'Selected'), ('radiobutton', 'RadioGroup'), ('hotspot', 'Selected')]:
+            with self.subTest(kind=kind, prop=prop):
+                app = ComplexCopyModel()
+                app.nodes[2]['kind'] = WIDGET_TYPES[kind]
+                original = copy.deepcopy(app.nodes)
+                read = app.get_on
+
+                def get(handle, name):
+                    if name == prop:
+                        return handle < 30
+                    if name == 'Selected':
+                        return True
+                    return read(handle, name)
+
+                app.get_on = get
+                with self.assertRaisesRegex(AxureError, 'rolled back'):
+                    copy_widget(app, 1, name='group')
+                self.assertEqual(app.nodes, original)
+
     def test_changed_panel_state_rolls_back_the_entire_group(self):
         app = ComplexCopyModel(corrupt='dynamicpanel')
         app.nodes[3]['kind'] = WIDGET_TYPES['dynamicpanel']

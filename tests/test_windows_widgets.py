@@ -9,6 +9,13 @@ from axure_mcp.client import BridgeError
 
 
 class NativeMutationTests(unittest.TestCase):
+    def test_save_rejects_all_pages_before_mutating_the_document(self):
+        bridge = Mock()
+        app = Axure(bridge=bridge)
+        with self.assertRaisesRegex(AxureError, "save each edited page"):
+            app.save(17, all_pages=True)
+        self.assertEqual(bridge.mock_calls, [])
+
     def test_position_compares_native_identity_instead_of_ephemeral_bridge_handles(self):
         bridge=Mock();app=Axure(bridge=bridge)
         bridge.iter.return_value=[{'$h':10},{'$h':20}]

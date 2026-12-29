@@ -135,6 +135,16 @@ class Axure:
 
     def open_page(self, page_id: str) -> int:
         """Open a page in the document window; returns the LIVE package handle."""
+        # Activating an already open tab can steal keyboard focus. Verify the
+        # live package ID instead of caching a handle across document changes.
+        current = self.active_package()
+        if current is not None:
+            try:
+                active_id = self.b.get_on(current, 'PackageId')
+            except BridgeError:
+                active_id = None
+            if active_id and str(active_id).casefold() == str(page_id).casefold():
+                return current
         self.b.invoke_on(self.client, self.win_symbols['page_open'], [page_id, EMPTY_GUID, False])
         package = self.b.invoke_on(self.client, self.win_symbols['active_package'])
         if not isinstance(package, dict) or "$h" not in package:
@@ -372,25 +382,34 @@ class Axure:
             origin = self.b.ctor("m5wr.f5wV", [0.0, 0.0])
             self.b.invoke_on(helper, "zjzI",
                              [{"$h": payload["$h"]}, False, {"$h": origin["$h"]}, False, False])
-        except (BridgeError, AxureError):
+        except (BridgeError, AxureError) as exc:
+            # A timed-out insert may have already modified the document.
+            # Never fall back to Add when the collection changed.
+            if set(self._id_set(objects)) != set(before):
+                raise AxureError('Insertion failed after a collection change; inspect the page') from exc
             self.b.invoke_on(objects, "Add", [{"$h": widget}])
-            return widget
 
-        for handle in set(self._id_set(objects)) - set(before):
-            return self._id_set(objects)[handle]
-        return widget
+        after = self._id_set(objects)
+        fresh = set(after) - set(before)
+        if len(fresh) != 1 or not set(before).issubset(after):
+            raise AxureError('Cannot identify a unique inserted widget')
+        return after[fresh.pop()]
 
     def _id_set(self, objects: int) -> dict:
-        """{identity: handle} for the widgets in a collection (bridge handles are not stable)."""
-        out = {}
-        for item in self.b.iter(objects, limit=4000) or []:
-            handle = item.get("$h") if isinstance(item, dict) else None
-            if handle:
-                try:
-                    out[self.b.identity(handle)["id"]] = handle
-                except BridgeError:
-                    continue
-        return out
+        """Map stable IDs to current handles without accepting a truncated read."""
+        entries = self.b.iter(objects, limit=4001) or []
+        if len(entries) > 4000 or int(self.b.get_on(objects, 'Count')) != len(entries):
+            raise AxureError('Incomplete or oversized widget collection during insertion')
+        result = {}
+        for item in entries:
+            handle = item.get('$h') if isinstance(item, dict) else None
+            if not handle:
+                raise AxureError('Invalid widget during insertion')
+            key = self.b.identity(handle)['id']
+            if not key or key in result:
+                raise AxureError('Invalid or duplicate identity during insertion')
+            result[key] = handle
+        return result
 
     def set_rect(self, widget: int, x: float, y: float, width: float, height: float) -> None:
         rect = self.b.ctor("h5uH.j5u5", [float(x), float(y), float(width), float(height)])
@@ -1378,8 +1397,8 @@ class Axure:
                   column_widths: list[float] | None = None) -> dict:
         """Resize a table and fill its cells.
 
-        Table is a DiagramObjectContainer: setting Rows/Columns rebuilds the TableCell children, and
-        AllTableCells returns them in row-major order, which is what makes cell text cheap to write.
+        The Windows adapter snapshots dimensions and text before resizing,
+        then verifies the requested changes before the caller saves.
         """
         if data is not None and (not isinstance(data, list) or any(not isinstance(row, list)
                 or any(not isinstance(value, str) for value in row) for row in data)):
@@ -1404,32 +1423,8 @@ class Axure:
             if values is not None and (len(values) != count or any(type(value) not in (int, float)
                     or not math.isfinite(value) or value <= 0 for value in values)):
                 raise AxureError(f'{label} must contain {count} positive dimensions')
-        if rows != original_rows:
-            self.b.set_on(widget, 'Rows', rows)
-        if columns != original_columns:
-            self.b.set_on(widget, 'Columns', columns)
-        cells = self.b.get_on(widget, 'AllTableCells')
-        items = self.b.iter(cells['$h'], limit=rows * columns + 1) or []
-        if len(items) != rows * columns:
-            raise AxureError('table cell collection does not match the requested dimensions')
-        if row_heights is not None:
-            self.b.invoke_on(widget, "set_RowHeights",
-                             [{"$arr": [float(h) for h in row_heights]}])
-        if column_widths is not None:
-            for index, width in enumerate(column_widths):
-                # True resizes the table; False compensates by changing the next column.
-                self.b.invoke_on(widget, self.win_symbols['table_column_width'], [index, float(width), True])
-
-        written = 0
-        if data:
-            for r, row in enumerate(data):
-                for c, value in enumerate(row):
-                    index = r * columns + c
-                    self.b.set_on(items[index]["$h"], "Text", str(value))
-                    written += 1
-        return {"widget": self.widget_info(widget).get("Name"),
-                "rows": self.b.get_on(widget, "Rows"),
-                "columns": self.b.get_on(widget, "Columns"), "cells_written": written}
+        from .windows_table import update
+        return update(self, widget, rows, columns, data, row_heights, column_widths)
 
     def same_size(self, package: int, names: list[str], mode: str = "both",
                   reference: str = "first") -> list[dict]:
@@ -1681,7 +1676,40 @@ class Axure:
 
     def masters(self) -> list[dict]:
         """List the document's masters (components) with their ids and names."""
-        return [{"id": m["id"], "name": m["name"]} for m in self._master_packages()]
+        # Components have their own tree. The page sitemap can be empty
+        # even when the Components panel contains reusable definitions.
+        dto = self.b.invoke_on(self.service, "ListComponents", [self.document_id])
+        root = self.b.get_on(dto['$h'], 'Components')
+        result = []
+        visited = set()
+
+        def walk(collection, depth):
+            if not collection:
+                return
+            if depth > 64:
+                raise AxureError('Component folder hierarchy is too deep')
+            handle = collection['$h']
+            count = int(self.b.get_on(handle, 'Count'))
+            if not 0 <= count <= 10000:
+                raise AxureError('Invalid component collection size')
+            entries = self.b.iter(handle, limit=count + 1) or []
+            if len(entries) != count:
+                raise AxureError('Component list readback is incomplete')
+            for entry in entries:
+                node = entry['$h']
+                key = self.b.get_on(node, 'Id')
+                if not key or key in visited:
+                    raise AxureError('Missing or duplicate component tree identity')
+                visited.add(key)
+                kind = self.b.get_on(node, 'Type')
+                if kind == 'component':
+                    result.append({'id': key, 'name': self.b.get_on(node, 'Name')})
+                elif kind != 'folder':
+                    raise AxureError('Unexpected component tree node')
+                walk(self.b.get_on(node, 'Children'), depth + 1)
+
+        walk(root, 0)
+        return result
 
     def place_master(self, package: int, master: str, name: str | None = None,
                      x: float = 40, y: float = 40, width: float | None = None,
@@ -2182,10 +2210,11 @@ class Axure:
     def save(self, package: int | None = None, all_pages: bool = False) -> None:
         """Re-serialise pending edits and write the .rp.
 
-        Only the package passed in (or the active one) is committed: Axure keeps one live package per
-        page, and walking *every* page during save turned out to damage the document (pages vanished),
-        so callers must pass the package they edited - which the MCP handlers do.
+        Commit the edited package before switching pages. Other open pages may
+        contain uncommitted changes. Committing every page can damage the document.
         """
+        if all_pages:
+            raise AxureError("save each edited page separately before switching pages")
         package = package if package is not None else self.active_package()
         if package is None:
             raise AxureError("no page is open in Axure; open one first")

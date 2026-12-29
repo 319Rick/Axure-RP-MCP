@@ -4,7 +4,7 @@ import re
 import uuid
 
 from .ops import AxureError, WIDGET_TYPES
-from .windows_copy import inventory, _context, _check_context
+from .windows_copy import inventory, _context, _check_context, _originals_unchanged
 
 KINDS = ('shape', 'button', 'textbox', 'textarea')
 LIMIT = 60
@@ -62,7 +62,7 @@ def tools():
             'description': (
                 'Windows: append 1-60 new named widgets on one specified page. Each requires kind, '
                 'name, x, y, width, height. Requires AXURE_EXPECTED_FILE. Preflight with dry_run. '
-                'Saves once after readback. Not atomic; inspect any partial edits before retrying.'
+                'Saves once after readback. A pre-save failure attempts removal of confirmed additions. Inspect any incomplete recovery or uncertain save before retrying.'
                 if write else 'Windows: compare named widgets with expected fields on one specified '
                 'page. Checks initial visibility and ordered OnClick actions. exact also rejects '
                 'unlisted widgets. Returns field-level mismatches without saving.'),
@@ -127,9 +127,12 @@ def validate(args, write, validate_value):
                 raise AxureError('Missing widget target')
 
 
-def _index(app, package):
+def _index(app, package, snapshot=None):
     names = {}
-    for item in inventory(app, package, require_complete=True).values():
+    records = inventory(app, package, require_complete=True)
+    if snapshot is not None:
+        snapshot.update(records)
+    for item in records.values():
         name = app.b.get_on(item['handle'], 'Name') or ''
         if name:
             names.setdefault(name.casefold(), []).append((name, item))
@@ -246,7 +249,8 @@ def execute(app, args, write, guard):
         return dict(report, saved=False, page_id=page_id)
     if not context[1]:
         raise AxureError('A saved document is required before appending widgets')
-    existing = _index(app, package)
+    before = {}
+    existing = _index(app, package, before)
     names = {w['name'] for w in rows}
     ids = {str(p['id']).lower() for p in pages}
     for row in rows:
@@ -261,11 +265,40 @@ def execute(app, args, write, guard):
     if args.get('dry_run'):
         return {'ok': True, 'planned': len(rows), 'saved': False, 'page_id': page_id}
     handles = {}
+    created = {}
+    saving = False
+
+    def restore():
+        # Handles may be reassigned by the bridge. Only remove confirmed new
+        # top-level objects, never a name match or a concurrent insertion.
+        pinned()
+        current = inventory(app, package, require_complete=True)
+        if not _originals_unchanged(before, current):
+            raise AxureError('Original widget structure changed')
+        for key, row in reversed(list(created.items())):
+            if key not in current:
+                continue
+            record = current[key]
+            if (key in before or record['parent'] is not None
+                    or record['type'] != WIDGET_TYPES[row['kind']]
+                    or app.b.get_on(record['handle'], 'Name') != row['name']):
+                raise AxureError('Ownership of a new widget is uncertain')
+            pinned()
+            app.delete_widget(package, handle=record['handle'])
+            pinned()
+            current = inventory(app, package, require_complete=True)
+        if set(before) != set(current) or not _originals_unchanged(before, current):
+            raise AxureError('Untracked changes remain on the page')
+
     try:
         for w in rows:
             pinned()
             handles[w['name']] = app.add_widget(package, **{k: v for k, v in w.items()
                 if k in ('kind', 'name', 'text', *GEOMETRY)})
+            key = app.b.identity(handles[w['name']])['id']
+            if not key or key in before or key in created:
+                raise AxureError('Expected a unique new widget identity')
+            created[key] = w
         for w in rows:
             h = handles[w['name']]
             if w.get('style'):
@@ -282,10 +315,17 @@ def execute(app, args, write, guard):
         if not result['ok']:
             raise AxureError('Readback mismatch: '+result['mismatches'][0]['field'])
         pinned()
+        saving = True
         app.save(package)
         pinned()
     except Exception as exc:
-        raise AxureError('Batch interrupted; save not confirmed. Inspect partial edits on the '
-                         'test copy before retrying. Returned handles: '+str(len(handles))+
-                         '. '+type(exc).__name__+': '+str(exc)) from exc
+        if saving:
+            status = 'save outcome uncertain; inspect the saved copy before retrying'
+        else:
+            try:
+                restore()
+                status = 'created widgets removed and page membership verified'
+            except Exception as recovery:
+                status = 'recovery incomplete; inspect the page before retrying: ' + str(recovery)
+        raise AxureError(f'Batch interrupted; {status}. {exc}') from exc
     return dict(result, page_id=page_id, saved=True, created=len(handles))

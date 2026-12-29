@@ -22,6 +22,8 @@
         "clipboard_helper": "LFyv",
         "copy_method": "djol",
         "paste_method": "Paste",
+        "copy_destination": "iFs8",
+        "set_copy_destination": "RF4f",
         "image_type": "dta1.QtaH",
         "image_stream": "dtap",
         "list_label": "ltft",
@@ -31,6 +33,23 @@
         "frame_link_target": "WNQc"
       },
       "contracts": [
+        {
+          "type": "EFql.EFqs",
+          "kind": "methods",
+          "name": "iFs8",
+          "parameters": [],
+          "returns": "Axure.DocumentModel.Objects.Layer"
+        },
+        {
+          "type": "EFql.EFqs",
+          "kind": "methods",
+          "name": "RF4f",
+          "parameters": [
+            "hJat.OJa9",
+            "Axure.DocumentModel.Objects.Layer"
+          ],
+          "returns": "System.Void"
+        },
         {
           "type": "Axure.McpServer.DocumentToolService",
           "kind": "ctors",
@@ -47,6 +66,15 @@
             "System.String"
           ],
           "returns": "Axure.McpServer.Dto.SitemapDto"
+        },
+        {
+          "type": "Axure.McpServer.DocumentToolService",
+          "kind": "methods",
+          "name": "ListComponents",
+          "parameters": [
+            "System.String"
+          ],
+          "returns": "Axure.McpServer.Dto.ComponentsDto"
         },
         {
           "type": "Axure.McpServer.DocumentToolService",

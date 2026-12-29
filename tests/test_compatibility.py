@@ -42,8 +42,8 @@ class CompatibilityTests(unittest.TestCase):
         report = inspect_windows(bridge)
         self.assertTrue(report['documentAccessAllowed'])
         self.assertEqual(report['profile'], 'windows-11.0.0.4150')
-        self.assertEqual(len(report['checks']), 13)
-        self.assertEqual(len(bridge.requests), 5)
+        self.assertEqual(len(report['checks']), 16)
+        self.assertEqual(len(bridge.requests), 6)
         bridge.docs.assert_not_called()
 
     def test_new_version_is_not_assumed_compatible(self):
@@ -169,7 +169,7 @@ class CompatibilityTests(unittest.TestCase):
                                            'active_package': 'FuturePackage'})
         app = Axure(bridge=bridge, windows_profile=profile)
         self.assertEqual(app.open_page('page-id'), 99)
-        self.assertEqual([c.args[1] for c in bridge.invoke_on.call_args_list], ['FutureOpen', 'FuturePackage'])
+        self.assertEqual([c.args[1] for c in bridge.invoke_on.call_args_list], ['FuturePackage', 'FutureOpen', 'FuturePackage'])
 
 
 if __name__ == '__main__':

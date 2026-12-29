@@ -23,6 +23,7 @@ class ScreenTests(unittest.TestCase):
         self.app.b.dialogs.return_value = []
         self.app.pages.return_value = [{'id': 'p', 'name': 'Demo'}]
         self.app.open_page.return_value = 1
+        self.app.b.identity.side_effect = lambda handle: {'id': str(handle)}
         self.app.add_widget.side_effect = [10, 11, 12]
         self.index = patch.object(batch, '_index', return_value={}).start()
         self.check = patch.object(batch, '_check_context').start()
@@ -35,6 +36,52 @@ class ScreenTests(unittest.TestCase):
         values.update(args)
         validate(values['widgets'])
         return batch.execute(self.app, values, True, Mock())
+
+    def test_remove_only_confirmed_widgets_in_reverse_order(self):
+        self.index.side_effect = lambda app, page, before: before.update(records) or {}
+        records = {'1': {'handle': 1, 'parent': None, 'type': 'existing'}}
+        self.app.b.get_on.side_effect = lambda h, prop: {1: '', 10: 'primary', 11: 'second'}[h]
+
+        def add(package, **kwargs):
+            handle = 9 + len(records)
+            records[str(handle)] = {'handle': handle, 'parent': None,
+                                    'type': batch.WIDGET_TYPES[kwargs['kind']]}
+            return handle
+
+        self.app.add_widget.side_effect = add
+        self.app.delete_widget.side_effect = lambda package, handle: records.pop(str(handle))
+        self.inspect.side_effect = AxureError('read failed')
+        with patch.object(batch, 'inventory', side_effect=lambda *a, **kw: records.copy()):
+            with self.assertRaisesRegex(AxureError, 'membership verified'):
+                self.run_batch(widgets=[sample(), sample('second')])
+        self.assertEqual([c.kwargs['handle'] for c in self.app.delete_widget.call_args_list], [11, 10])
+        self.assertEqual(list(records), ['1'])
+        self.app.save.assert_not_called()
+
+    def test_uncertain_name_and_multiple_insertions_do_not_allow_deletion(self):
+        self.inspect.side_effect = AxureError('read failed')
+        self.app.b.get_on.return_value = 'renamed'
+        additions = {'10': {'handle': 14, 'parent': None, 'type': batch.WIDGET_TYPES['button']},
+                     '99': {'handle': 15, 'parent': None, 'type': batch.WIDGET_TYPES['button']}}
+        with patch.object(batch, 'inventory', return_value=additions):
+            with self.assertRaisesRegex(AxureError, 'recovery incomplete'):
+                self.run_batch()
+        self.app.delete_widget.assert_not_called()
+        self.app.save.assert_not_called()
+
+    def test_save_timeout_never_triggers_destructive_cleanup(self):
+        self.app.save.side_effect = TimeoutError()
+        with self.assertRaisesRegex(AxureError, 'save outcome uncertain'):
+            self.run_batch()
+        self.app.delete_widget.assert_not_called()
+
+    def test_process_switch_stops_recovery(self):
+        self.inspect.side_effect = AxureError('interrupted')
+        self.check.side_effect = [None] * 5 + [AxureError('changed')] * 3
+        with self.assertRaisesRegex(AxureError, 'recovery incomplete'):
+            self.run_batch()
+        self.app.delete_widget.assert_not_called()
+        self.app.save.assert_not_called()
 
     def test_windows_contract(self):
         self.assertIn('axure_verify_page', server.HANDLERS)

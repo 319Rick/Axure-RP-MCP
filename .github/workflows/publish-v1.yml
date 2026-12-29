@@ -1,0 +1,102 @@
+name: Publish reviewed Windows 1.0
+
+on:
+  workflow_run:
+    workflows: ["Tests"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency: publish-axure-1-0
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_sha == github.sha &&
+      github.repository == '319Rick/Axure-RP-MCP'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_REPO: ${{ github.repository }}
+      REV: ${{ github.sha }}
+    steps:
+      - name: Reproduce the reviewed archives, without executing project code
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --depth=1 "https://github.com/$GH_REPO.git" "$REV"
+          python3 -I - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          from subprocess import check_output
+          from urllib.request import urlopen
+          from zipfile import ZipFile, ZipInfo
+          import io
+          import os
+
+          def verify(data, expected):
+              if sha256(data).hexdigest() != expected:
+                  raise ValueError("Release input or output differs from the reviewed bytes")
+
+          def git(*args):
+              return check_output(["git", *args])
+
+          revision = os.environ["REV"]
+          commit = git("cat-file", "commit", revision).split(b"\n\n", 1)[0].splitlines()
+          if [x for x in commit if x.startswith(b"parent ")] != [b"parent 7ba3100f63e64804d44d0aca615d89e9345cb1c9"]:
+              raise ValueError("This release job is restricted to the reviewed v1.0 transition")
+          blobs = {}
+          for row in git("ls-tree", "-rz", revision).split(b"\0"):
+              if not row:
+                  continue
+              meta, path = row.split(b"\t", 1)
+              mode, kind, oid = meta.split()
+              if mode != b"100644" or kind != b"blob":
+                  raise ValueError("Unexpected git entry")
+              if path != b".github/workflows/publish-v1.yml":
+                  blobs[path.decode("ascii")] = git("cat-file", "blob", oid.decode("ascii"))
+          if len(blobs) != 69:
+              raise ValueError("Unexpected source list")
+
+          upstream = "https://github.com/" + os.environ["GH_REPO"] + "/releases/download/v0.5.0/Axure-RP-MCP_Windows_v0.5.zip"
+          with urlopen(upstream, timeout=60) as response:
+              previous = response.read(1048576)
+          verify(previous, "bcc7e86bc5cc0e7306c7a6c439f00eacebead7e2879e506b1fc9705e64b8f061")
+          dll = "bridge/dist/net10.0/AxureBridge.dll"
+          with ZipFile(io.BytesIO(previous)) as package:
+              bridge = package.read("Axure-RP-MCP/" + dll)
+          verify(bridge, "dca1dfef35a49774bdb3de8a1aeab69ab7243bf8eed661a41db2450399ae2208")
+          sums = []
+          for kind, expected in [("Source", "dc3af30e78413b84124a199c0d4eca01d0b56e19548814c530c8fa111c1c4371"), ("Windows", "ea8a555a27ac0004c0cd966776e999752ddae074c52f0ed9ec8d390a5014f4e8")]:
+              name = "Axure-RP-MCP_" + kind + "_v1.0.zip"
+              files = dict(sorted(blobs.items()))
+              if kind == "Windows":
+                  files[dll] = bridge
+              with ZipFile(name, "x") as package:
+                  for path, data in files.items():
+                      member = ZipInfo("Axure-RP-MCP/" + path)
+                      member.create_system = 0
+                      member.external_attr = 32
+                      package.writestr(member, data)
+              verify(Path(name).read_bytes(), expected)
+              sums.append(expected + "  " + name + "\n")
+          content = "".join(sums).encode("ascii")
+          verify(content, "f430c9fc2482cab8ffe82ec78cfbb8c426771dee6b2b5f7e4e17f1e1180fd9c5")
+          Path("SHA256SUMS.txt").write_bytes(content)
+          Path("release.md").write_bytes(blobs["docs/RELEASE_v1.0.md"])
+          PY
+      - name: Publish the verified assets for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$REV"
+          gh release create v1.0.0 --target "$REV" --title "Axure RP 11_MCP_v1.0" --notes-file release.md --latest \
+            Axure-RP-MCP_Source_v1.0.zip Axure-RP-MCP_Windows_v1.0.zip SHA256SUMS.txt

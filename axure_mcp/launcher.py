@@ -13,7 +13,6 @@ from .client import DEFAULT_PORT, Bridge, BridgeError, discover, wait_for_bridge
 DEFAULT_EXE = "AxureRP11.exe"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BRIDGE = os.path.join(REPO_ROOT, "bridge", "dist", "AxureBridge.dll")
-FALLBACK_BRIDGE = os.path.join(REPO_ROOT, "bridge", "bin", "Debug", "net10.0", "AxureBridge.dll")
 MAC_LAUNCH_STABILITY_SECONDS = 1.25
 MAC_LAUNCH_RETRY_DELAY_SECONDS = 1.5
 
@@ -36,9 +35,7 @@ def exe_path() -> str:
 def bridge_path() -> str:
     """Pick the bridge assembly to inject.
 
-    Preferring `dist` blindly was a trap: after a rebuild the Debug output is newer, and injecting the
-    stale `dist` copy made some bridge ops fail with "method ... not found". Use the most recently
-    built one unless AXURE_BRIDGE_DLL says otherwise.
+    Source builds can be newer than the bundled DLL. Select the newest build for the host runtime unless AXURE_BRIDGE_DLL is set.
     """
     configured = os.environ.get("AXURE_BRIDGE_DLL")
     if configured:
@@ -47,7 +44,11 @@ def bridge_path() -> str:
     build = os.path.join(REPO_ROOT, "bridge", "bin", "Debug", framework, "AxureBridge.dll")
     # Mac must never select a net10 assembly built for the Windows host.
     dist = os.path.join(REPO_ROOT, "bridge", "dist", framework, "AxureBridge.dll")
-    paths = (dist, build) if sys.platform == "darwin" else (DEFAULT_BRIDGE, FALLBACK_BRIDGE, dist)
+    release = os.path.join(REPO_ROOT, "bridge", "bin", "Release", framework, "AxureBridge.dll")
+    paths = (dist, build, release)
+    if sys.platform != "darwin":
+        legacy = os.path.join(REPO_ROOT, "bridge", "dist", "AxureBridge.dll")
+        paths = (legacy, build, dist, release)
     candidates = [path for path in paths if os.path.exists(path)]
     if not candidates:
         return DEFAULT_BRIDGE
@@ -221,12 +222,19 @@ def launch(open_file: str | None = None, port: int | None = None, wait: float = 
     # make a successful bridge look like a crash. Start a new POSIX session so
     # the GUI survives its launcher and can be reused by later MCP sessions.
     attempts = 2 if sys.platform == "darwin" else 1
+    startup = {}
+    if sys.platform == 'win32' and hasattr(subprocess, 'STARTUPINFO'):
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = 4  # SW_SHOWNOACTIVATE: request a window without taking focus.
+        startup['startupinfo'] = info
     for attempt in range(attempts):
         process = subprocess.Popen(
             [exe] + ([open_path] if open_path else []),
             env=env,
             close_fds=True,
             start_new_session=sys.platform != "win32",
+            **startup,
         )
         bridge = _wait_for_launched_bridge(process, start_port, wait)
         if bridge is not None:

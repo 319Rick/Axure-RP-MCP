@@ -126,10 +126,9 @@ TOOLS = [
                         "geometry and interactions are all carried over. The copy lands with its "
                         "top-left corner at x/y (default: 24px right and below the source) and gets "
                         "new_name, or '<source>_copy' plus a numeric suffix when taken. "
-                        "Windows: copies individual root widgets, including pages with groups. "
-                        "Whole groups and group members are rejected. Known partial Paste failures "
-                        "for simple text widgets are verified and completed, otherwise rolled back; "
-                        "undo is not verified for recovered copies."),
+                        "Windows validates supported groups and individual widgets. For a known "
+                        "post-insertion error a fully inserted and verified root copy may be retained. "
+                        "Recovery does not automatically perform undo or redo."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -303,8 +302,8 @@ TOOLS += PAGE_TOOLS + [
     },
     {
         "name": "axure_add_interaction",
-        "description": ("Attach an interaction: widget --event--> case --action--> target. The 17 "
-                        "action kinds have representative Windows browser regressions. set_panel_state takes value=state "
+        "description": ("Attach an interaction: widget --event--> case --action--> target. Windows native_back "
+                        "uses the actual navigation history. set_panel_state takes value=state "
                         "name or 1-based index; set_opacity takes 0-1 (stored as a percent); "
                         "move takes an X offset, rotate a clockwise angle, resize a height; enable_disable "
                         "takes mode; panel_order/expand_collapse take value 1/0. set_image needs image_base64; "
@@ -609,7 +608,9 @@ TOOLS += PAGE_TOOLS + [
     },
     {
         "name": "axure_set_table",
-        "description": "Resize a table and fill its cells (row-major 2D array of strings).",
+        "description": ("Resize and fill a table (row-major strings). Windows checks retained cells before "
+                        "trimming. If an edit fails, it attempts to restore native cell payloads and "
+                        "verifies text, sizes, styles and interactions. Inspect incomplete recovery before retrying."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -781,7 +782,7 @@ def _app() -> Axure:
     try:
         app = _connect_app()
     except Exception as exc:  # noqa: BLE001 - bridge missing: try to bring Axure up once
-        if (isinstance(exc, CompatibilityError) or os.environ.get("AXURE_AUTO_LAUNCH", "1") == "0"
+        if (isinstance(exc, CompatibilityError) or os.environ.get("AXURE_AUTO_LAUNCH", "0") != "1"
                 or not _looks_like_bridge_down(exc)):
             raise
         from .launcher import launch
@@ -1342,9 +1343,11 @@ def tool_axure_get_widget_image(args: dict) -> dict:
 def tool_axure_set_table(args: dict) -> dict:
     app = _app()
     package, page_id, page_name = _open(app, args.get("page_id"), args.get("page_name"))
+    _guard_target(app, "axure_set_table", args)
     result = app.set_table(package, args.get("name") or "", args.get("widget_id"),
                            args.get("rows"), args.get("columns"), args.get("data"),
                            args.get("row_heights"), args.get("column_widths"))
+    _guard_target(app, "axure_set_table", args)
     app.save(package)
     return _json({"page": page_name, **result, "saved": True})
 
